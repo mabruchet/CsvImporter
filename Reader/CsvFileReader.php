@@ -14,7 +14,7 @@ declare(strict_types=1);
 
 namespace CsvImporter\Reader;
 
-final class CsvFileReader
+final class CsvFileReader implements TabularReader
 {
     private const MAX_CELL_BYTES = 1048576;
     private const MAX_CELL_LINES = 200;
