@@ -15,7 +15,9 @@ declare(strict_types=1);
 namespace CsvImporter\Import;
 
 use CsvImporter\Lookup\CatalogLookup;
+use CsvImporter\Lookup\Located;
 use CsvImporter\Lookup\Resolved;
+use CsvImporter\Lookup\SaleElementLocator;
 use CsvImporter\Mapping\CatalogField;
 use CsvImporter\Mapping\CategoryPath;
 use CsvImporter\Mapping\ImportMapping;
@@ -24,20 +26,28 @@ use CsvImporter\Parsing\NumberParser;
 use CsvImporter\Reader\SourceRow;
 use CsvImporter\Report\Refusal;
 use CsvImporter\Report\ReportMessage;
+use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Propel;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Thelia\Domain\Catalog\Product\DTO\ProductFeatureDTO;
+use Thelia\Domain\Catalog\Product\DTO\ProductSeoDTO;
 use Thelia\Domain\Catalog\Product\DTO\ProductUpdateDTO;
 use Thelia\Domain\Catalog\Product\DTO\ProductWithPSECreateDTO;
+use Thelia\Domain\Catalog\Product\DTO\PSECreateDTO;
 use Thelia\Domain\Catalog\Product\DTO\PSEUpdateDTO;
 use Thelia\Domain\Catalog\Product\Identifier\Gtin;
 use Thelia\Domain\Catalog\Product\ProductFacade;
 use Thelia\Domain\Catalog\Product\PSEFacade;
 use Thelia\Log\Tlog;
+use Thelia\Model\AttributeAvI18nQuery;
+use Thelia\Model\AttributeCombinationQuery;
 use Thelia\Model\FeatureProductQuery;
 use Thelia\Model\Map\ProductTableMap;
 use Thelia\Model\Product;
+use Thelia\Model\ProductI18nQuery;
 use Thelia\Model\ProductPriceQuery;
 use Thelia\Model\ProductQuery;
+use Thelia\Model\ProductSaleElements;
 use Thelia\Model\ProductSaleElementsQuery;
 
 final readonly class RowProcessor
@@ -45,12 +55,15 @@ final readonly class RowProcessor
     private const PRECISION = 6;
     private const MAX_NAME_LENGTH = 255;
     private const MAX_REASON_LENGTH = 300;
+    private const BOUNDED_FIELDS = [CatalogField::Reference, CatalogField::ProductReference, CatalogField::Title, CatalogField::MetaTitle, CatalogField::Brand, CatalogField::Template, CatalogField::Ean];
 
     public function __construct(
         private ProductFacade $products,
         private PSEFacade $saleElements,
         private NumberParser $numbers,
         private HtmlCleaner $htmlCleaner,
+        private EventDispatcherInterface $dispatcher,
+        private StoredValues $stored,
     ) {
     }
 
@@ -70,29 +83,42 @@ final readonly class RowProcessor
             $numbers = $this->readNumbers($row, $mapping, $options);
             $this->assertEan($row, $mapping);
             $this->assertLengths($row, $mapping);
-            $product = ProductQuery::create()->findOneByRef($reference);
+            $located = SaleElementLocator::locate($mapping, $row->cells, $reference);
 
-            if (null === $product && !$options->mode->allowsCreation()) {
-                return new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage('The product does not exist and this import only updates'));
+            if (null !== $located->elsewhere) {
+                throw new Refusal(new ReportMessage('The sale element "%reference" belongs to the product "%owner", not to "%parent"', ['%reference' => $reference, '%owner' => (string) $located->elsewhere->getProduct()?->getRef(), '%parent' => SaleElementLocator::parentReference($mapping, $row->cells, $reference)]));
             }
 
-            if (null !== $product && !$options->mode->allowsUpdate()) {
-                return new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage('The product already exists and this import only creates'));
+            $combinations = SaleElementLocator::describesCombinations($mapping);
+            $updates = null !== $located->saleElement || (null !== $located->product && !$combinations);
+
+            if (!$updates && !$options->mode->allowsCreation()) {
+                return new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage($combinations ? 'The combination does not exist and this import only updates' : 'The product does not exist and this import only updates'));
             }
 
-            null === $product ? $this->assertCreatable($row, $mapping, $numbers) : $this->assertUpdatable($product, $numbers, $row, $mapping);
+            if ($updates && !$options->mode->allowsUpdate()) {
+                return new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage($combinations ? 'The combination already exists and this import only creates' : 'The product already exists and this import only creates'));
+            }
+
+            $updates ? $this->assertUpdatable($located, $combinations, $numbers, $row, $mapping) : $this->assertCreatable($row, $mapping, $options, $numbers, null !== $located->product);
         } catch (Refusal $refusal) {
             return new RowResult($row->lineNumber, RowOutcome::Failed, $reference, $refusal->report);
         }
 
         $connection = $options->dryRun ? null : Propel::getWriteConnection(ProductTableMap::DATABASE_NAME);
         $connection?->beginTransaction();
+        $journal = new WriteJournal($this->dispatcher, $this->stored, $options, $row->lineNumber);
 
         try {
-            $result = $this->apply($row, $mapping, $options, $lookup, $reference, $numbers, $product);
-            $connection?->commit();
+            $result = $this->apply($row, $mapping, $options, $lookup, $reference, $numbers, $located, $journal);
 
-            return $result->withCreations($lookup->commit());
+            // The listeners hear of the row before it is committed: one that fails takes the row back with it.
+            if (RowOutcome::Created === $result->outcome || RowOutcome::Updated === $result->outcome) {
+                $journal->announce($row->cells);
+            }
+
+            $connection?->commit();
+            $result = $result->withCreations($lookup->commit());
         } catch (Refusal $refusal) {
             $this->abandon($connection, $lookup);
 
@@ -103,6 +129,8 @@ final readonly class RowProcessor
 
             return new RowResult($row->lineNumber, RowOutcome::Failed, $reference, new ReportMessage('The line could not be saved: %reason', ['%reason' => $this->reasonOf($failure)]));
         }
+
+        return $result;
     }
 
     private function abandon(?object $connection, CatalogLookup $lookup): void
@@ -114,58 +142,136 @@ final readonly class RowProcessor
         $lookup->rollback();
     }
 
-    private function apply(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup, string $reference, array $numbers, ?Product $product): RowResult
+    private function apply(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup, string $reference, array $numbers, Located $located, WriteJournal $journal): RowResult
     {
         $category = $this->resolveText($row, $mapping, CatalogField::Category, $lookup->category(...));
         $brand = $this->resolveText($row, $mapping, CatalogField::Brand, $lookup->brand(...));
         $template = $this->resolveText($row, $mapping, CatalogField::Template, $lookup->template(...));
-        $features = $this->resolveFeatures($row, $mapping, $lookup);
-        $warnings = [];
+        $features = $this->resolveFeatures($row, $mapping, $options, $lookup);
+        $combination = $this->resolveCombination($row, $mapping, $options, $lookup);
+        $warnings = $this->ignoredColumns($row, $mapping, $options);
+        $combinations = SaleElementLocator::describesCombinations($mapping);
+        $product = $located->product;
+        $saleElement = $located->saleElement;
+        $createsProduct = null === $product;
+        $created = $createsProduct || (null === $saleElement && $combinations);
 
-        if (null === $product) {
-            if ($options->dryRun) {
-                return new RowResult($row->lineNumber, RowOutcome::Created, $reference);
-            }
+        if (!$createsProduct && null === $saleElement && $combinations) {
+            $this->assertCombinationIsFree($product, $combination);
+            $this->assertCombinationCanBeAdded($product, $combination);
+        }
 
+        if ($options->dryRun && $createsProduct) {
+            $this->settle($lookup, $category, $brand, $template, $features);
+
+            return new RowResult($row->lineNumber, RowOutcome::Created, $reference, null, $warnings);
+        }
+
+        if ($options->dryRun && $created) {
+            // A combination added to a product that exists: the fields of the product go by the listeners as in a real import.
+            $journal->bindProduct($product->getId(), true, false);
+            $this->update($product, null, null, $row, $mapping, $options, $lookup, $numbers, $category, $brand, $template, $features, $combination, $warnings, $journal, true);
+
+            return new RowResult($row->lineNumber, RowOutcome::Created, $reference, null, [...$warnings, ...$journal->warnings()]);
+        }
+
+        if ($createsProduct) {
+            $category = $lookup->materialize($category);
+            $template = null === $template ? null : $lookup->materialize($template);
             $product = ProductQuery::create()->findPk($this->products->createWithPSE(new ProductWithPSECreateDTO(
-                ref: $reference,
-                title: (string) $this->text($row, $mapping, CatalogField::Title),
+                ref: SaleElementLocator::parentReference($mapping, $row->cells, $reference),
+                title: (string) $this->localized($row, $mapping, $options, CatalogField::Title, $options->locale),
                 locale: $options->locale,
                 defaultCategoryId: (int) $category->id,
                 price: (float) $numbers['price'],
                 currencyId: $options->currencyId,
                 templateId: $template?->id,
             ))->getId());
-
-            $this->update($product, $row, $mapping, $options, $lookup, $numbers, $category, $brand, $template, $features, $warnings);
-
-            return new RowResult($row->lineNumber, RowOutcome::Created, $reference, null, $warnings);
+            $journal->bindProduct($product->getId(), false, true);
+            $journal->wrote('title', null, $options->locale);
+            $journal->wrote('price');
+            $journal->wrote('category');
+            null === $template || $journal->wrote('template');
+        } else {
+            $journal->bindProduct($product->getId(), true, false);
         }
 
-        $changed = $this->update($product, $row, $mapping, $options, $lookup, $numbers, $category, $brand, $template, $features, $warnings);
+        if (null === $saleElement && $combinations) {
+            $saleElement = ProductSaleElementsQuery::create()->findPk($this->saleElements->create($product->getId(), new PSECreateDTO(
+                $options->currencyId,
+                array_map(static fn (CombinationValue $value): int => (int) $value->value->id, $combination),
+            ))->getId());
+            $journal->bindSaleElement($saleElement->getId(), false);
+            $journal->wrote('price');
+        } elseif (null !== $saleElement) {
+            $journal->bindSaleElement($saleElement->getId(), true);
 
-        return new RowResult($row->lineNumber, $changed ? RowOutcome::Updated : RowOutcome::Unchanged, $reference, null, $warnings);
+            if ([] !== $combination && !$this->holdsTheCombination($saleElement, $combination)) {
+                $warnings[] = new ReportMessage('The combination of the sale element "%reference" was kept: it differs from the file', ['%reference' => $reference]);
+            }
+        }
+
+        $changed = $this->update($product, $saleElement, $combinations ? $reference : null, $row, $mapping, $options, $lookup, $numbers, $category, $brand, $template, $features, $combination, $warnings, $journal);
+
+        if (!$options->dryRun && !$journal->hasSaleElement()) {
+            $journal->bindDefaultSaleElement((int) ProductSaleElementsQuery::create()->filterByProductId($product->getId())->filterByIsDefault(true)->findOne()?->getId());
+        }
+
+        $outcome = $created ? RowOutcome::Created : ($changed ? RowOutcome::Updated : RowOutcome::Unchanged);
+
+        return new RowResult($row->lineNumber, $outcome, $reference, null, [...$warnings, ...$journal->warnings()]);
     }
 
-    private function update(Product $product, SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup, array $numbers, ?Resolved $category, ?Resolved $brand, ?Resolved $template, array $features, array &$warnings): bool
+    /**
+     * @param string|null $saleElementReference the reference to give the sale element, null to leave it as it is
+     * @param bool        $productOnly          leave the sale element alone: the simulation of a combination that does not exist yet
+     */
+    private function update(Product $product, ?ProductSaleElements $saleElement, ?string $saleElementReference, SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup, array $numbers, ?Resolved $category, ?Resolved $brand, ?Resolved $template, array $features, array $combination, array &$warnings, WriteJournal $journal, bool $productOnly = false): bool
     {
         $write = !$options->dryRun;
         $product->setLocale($options->locale);
         $changed = false;
 
-        $title = $this->text($row, $mapping, CatalogField::Title) ?? (string) $product->getTitle();
-        $chapo = $this->htmlOrStored($this->html($row, $mapping, CatalogField::Chapo), $product->getChapo());
-        $description = $this->htmlOrStored($this->html($row, $mapping, CatalogField::Description), $product->getDescription());
-        $brandId = null === $brand ? $product->getBrandId() : $brand->id;
-        $categoryId = null === $category ? $product->getDefaultCategoryId() : $category->id;
+        $storedTitle = (string) $product->getTitle();
+        $title = $this->localized($row, $mapping, $options, CatalogField::Title, $options->locale) ?? $storedTitle;
+        $chapo = $this->htmlOrStored($this->html($row, $mapping, $options, CatalogField::Chapo, $options->locale), $product->getChapo());
+        $description = $this->htmlOrStored($this->html($row, $mapping, $options, CatalogField::Description, $options->locale), $product->getDescription());
 
-        $productChanged = $title !== (string) $product->getTitle()
-            || $chapo !== $product->getChapo()
-            || $description !== $product->getDescription()
-            || (null !== $brand && ($brand->planned || $brand->id !== $product->getBrandId()))
-            || (null !== $category && ($category->planned || $category->id !== $product->getDefaultCategoryId()));
+        if ($title !== $storedTitle && !$journal->allows('title', null, $options->locale, $product->getTitle(), $title)) {
+            $title = $storedTitle;
+        }
 
-        if ($productChanged) {
+        if ($chapo !== $product->getChapo() && !$journal->allows('chapo', null, $options->locale, $product->getChapo(), $chapo)) {
+            $chapo = $product->getChapo();
+        }
+
+        if ($description !== $product->getDescription() && !$journal->allows('description', null, $options->locale, $product->getDescription(), $description)) {
+            $description = $product->getDescription();
+        }
+
+        $brandId = $product->getBrandId();
+        $brandChanged = null !== $brand && ($brand->planned || $brand->id !== $brandId);
+
+        if ($brandChanged && $journal->allows('brand', null, null, StoredValues::identifier($brandId), StoredValues::identifier($brand->id), false, $brand->planned)) {
+            $brandId = $lookup->materialize($brand)->id;
+        } else {
+            $brandChanged = false;
+        }
+
+        $categoryId = $product->getDefaultCategoryId();
+        $categoryChanged = null !== $category && ($category->planned || $category->id !== $categoryId);
+
+        if ($categoryChanged && $journal->allows('category', null, null, StoredValues::identifier($categoryId), StoredValues::identifier($category->id), false, $category->planned)) {
+            $categoryId = $lookup->materialize($category)->id;
+        } else {
+            $categoryChanged = false;
+        }
+
+        $titleChanged = $title !== $storedTitle;
+        $chapoChanged = $chapo !== $product->getChapo();
+        $descriptionChanged = $description !== $product->getDescription();
+
+        if ($titleChanged || $chapoChanged || $descriptionChanged || $brandChanged || $categoryChanged) {
             $changed = true;
 
             if ($write) {
@@ -181,6 +287,22 @@ final readonly class RowProcessor
                     postscriptum: $product->getPostscriptum(),
                     brandId: $brandId,
                 ));
+
+                foreach (['title' => $titleChanged, 'chapo' => $chapoChanged, 'description' => $descriptionChanged, 'brand' => $brandChanged, 'category' => $categoryChanged] as $field => $wasWritten) {
+                    !$wasWritten || $journal->wrote($field, null, \in_array($field, ['title', 'chapo', 'description'], true) ? $options->locale : null);
+                }
+            }
+        }
+
+        foreach ($this->textLocales($mapping, $options, [CatalogField::Title, CatalogField::Chapo, CatalogField::Description]) as $locale) {
+            if ($locale !== $options->locale && $this->updateTranslation($product, $locale, $row, $mapping, $options, (int) $categoryId, $brandId, $write, $journal)) {
+                $changed = true;
+            }
+        }
+
+        foreach ($this->textLocales($mapping, $options, [CatalogField::MetaTitle, CatalogField::MetaDescription, CatalogField::MetaKeywords]) as $locale) {
+            if ($this->updateSeo($product, $locale, $row, $mapping, $options, $write, $journal)) {
+                $changed = true;
             }
         }
 
@@ -188,61 +310,233 @@ final readonly class RowProcessor
 
         if (null !== $template) {
             if (null === $templateId) {
-                $changed = true;
+                if ($journal->allows('template', null, null, null, StoredValues::identifier($template->id), false, $template->planned)) {
+                    $changed = true;
+                    $template = $lookup->materialize($template);
 
-                if ($write) {
-                    $this->products->setTemplate($product->getId(), $template->id, $options->currencyId);
-                    $templateId = $template->id;
+                    if ($write) {
+                        $this->products->setTemplate($product->getId(), $template->id, $options->currencyId);
+                        $templateId = $template->id;
+                        $journal->wrote('template');
+                    }
                 }
             } elseif ($template->planned || $template->id !== $templateId) {
                 $warnings[] = new ReportMessage('The template of the product was kept: it already has another one');
             }
         }
 
-        if ($this->updateSaleElement($product, $options, $row, $mapping, $numbers, $write)) {
+        if ($write && null !== $templateId) {
+            foreach ($combination as $value) {
+                $lookup->linkAttributeToTemplate($templateId, (int) $value->attribute->id);
+            }
+        }
+
+        if (!$productOnly && $this->updateSaleElement($product, $saleElement, $saleElementReference, $options, $row, $mapping, $numbers, $combination, $write, $journal)) {
             $changed = true;
         }
 
-        if ($this->updateFeatures($product, $options, $lookup, $features, $templateId, $write)) {
+        if ($this->updateFeatures($product, $options, $lookup, $features, $templateId, $write, $journal)) {
             $changed = true;
         }
 
         return $changed;
     }
 
-    private function updateSaleElement(Product $product, ImportOptions $options, SourceRow $row, ImportMapping $mapping, array $numbers, bool $write): bool
+    /**
+     * The title, the short and the long description of a language that is not the default one.
+     */
+    private function updateTranslation(Product $product, string $locale, SourceRow $row, ImportMapping $mapping, ImportOptions $options, int $categoryId, ?int $brandId, bool $write, WriteJournal $journal): bool
     {
-        $ean = $this->text($row, $mapping, CatalogField::Ean);
+        $title = $this->localized($row, $mapping, $options, CatalogField::Title, $locale);
+        $chapo = $this->html($row, $mapping, $options, CatalogField::Chapo, $locale);
+        $description = $this->html($row, $mapping, $options, CatalogField::Description, $locale);
 
-        if (null === $numbers['price'] && null === $numbers['promoPrice'] && null === $numbers['weight'] && null === $numbers['stock'] && null === $ean) {
+        if (null === $title && null === $chapo && null === $description) {
             return false;
         }
 
-        $saleElement = ProductSaleElementsQuery::create()->filterByProductId($product->getId())->filterByIsDefault(true)->findOne();
+        $stored = ProductI18nQuery::create()->filterById($product->getId())->filterByLocale($locale)->findOne();
+        $newTitle = $title ?? (string) $stored?->getTitle();
+        $newChapo = $this->htmlOrStored($chapo, $stored?->getChapo());
+        $newDescription = $this->htmlOrStored($description, $stored?->getDescription());
+        $written = [];
+
+        if ($newTitle !== (string) $stored?->getTitle()) {
+            if ($journal->allows('title', null, $locale, $stored?->getTitle(), $newTitle)) {
+                $written[] = 'title';
+            } else {
+                $newTitle = (string) $stored?->getTitle();
+            }
+        }
+
+        if ($newChapo !== $stored?->getChapo()) {
+            if ($journal->allows('chapo', null, $locale, $stored?->getChapo(), $newChapo)) {
+                $written[] = 'chapo';
+            } else {
+                $newChapo = $stored?->getChapo();
+            }
+        }
+
+        if ($newDescription !== $stored?->getDescription()) {
+            if ($journal->allows('description', null, $locale, $stored?->getDescription(), $newDescription)) {
+                $written[] = 'description';
+            } else {
+                $newDescription = $stored?->getDescription();
+            }
+        }
+
+        if ([] === $written) {
+            return false;
+        }
+
+        if ($write) {
+            $this->products->update($product->getId(), new ProductUpdateDTO(
+                ref: $product->getRef(),
+                title: $newTitle,
+                locale: $locale,
+                defaultCategoryId: $categoryId,
+                visible: (bool) $product->getVisible(),
+                virtual: (bool) $product->getVirtual(),
+                chapo: $newChapo,
+                description: $newDescription,
+                postscriptum: $stored?->getPostscriptum(),
+                brandId: $brandId,
+            ));
+
+            foreach ($written as $field) {
+                $journal->wrote($field, null, $locale);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The fields of the search engine of a language, each one kept when the cell is empty.
+     */
+    private function updateSeo(Product $product, string $locale, SourceRow $row, ImportMapping $mapping, ImportOptions $options, bool $write, WriteJournal $journal): bool
+    {
+        $title = $this->localized($row, $mapping, $options, CatalogField::MetaTitle, $locale);
+        $description = $this->localized($row, $mapping, $options, CatalogField::MetaDescription, $locale);
+        $keywords = $this->localized($row, $mapping, $options, CatalogField::MetaKeywords, $locale);
+
+        if (null === $title && null === $description && null === $keywords) {
+            return false;
+        }
+
+        $stored = ProductI18nQuery::create()->filterById($product->getId())->filterByLocale($locale)->findOne();
+        $newTitle = $title ?? $stored?->getMetaTitle();
+        $newDescription = $description ?? $stored?->getMetaDescription();
+        $newKeywords = $keywords ?? $stored?->getMetaKeywords();
+        $written = [];
+
+        if ($newTitle !== $stored?->getMetaTitle()) {
+            if ($journal->allows('meta_title', null, $locale, $stored?->getMetaTitle(), $newTitle)) {
+                $written[] = 'meta_title';
+            } else {
+                $newTitle = $stored?->getMetaTitle();
+            }
+        }
+
+        if ($newDescription !== $stored?->getMetaDescription()) {
+            if ($journal->allows('meta_description', null, $locale, $stored?->getMetaDescription(), $newDescription)) {
+                $written[] = 'meta_description';
+            } else {
+                $newDescription = $stored?->getMetaDescription();
+            }
+        }
+
+        if ($newKeywords !== $stored?->getMetaKeywords()) {
+            if ($journal->allows('meta_keywords', null, $locale, $stored?->getMetaKeywords(), $newKeywords)) {
+                $written[] = 'meta_keywords';
+            } else {
+                $newKeywords = $stored?->getMetaKeywords();
+            }
+        }
+
+        if ([] === $written) {
+            return false;
+        }
+
+        if ($write) {
+            $this->products->updateSeo($product->getId(), new ProductSeoDTO($locale, $product->getRewrittenUrl($locale), $newTitle, $newDescription, $newKeywords));
+
+            foreach ($written as $field) {
+                $journal->wrote($field, null, $locale);
+            }
+        }
+
+        return true;
+    }
+
+    private function updateSaleElement(Product $product, ?ProductSaleElements $saleElement, ?string $reference, ImportOptions $options, SourceRow $row, ImportMapping $mapping, array $numbers, array $combination, bool $write, WriteJournal $journal): bool
+    {
+        $ean = $this->text($row, $mapping, CatalogField::Ean);
+        $becomesDefault = null !== $saleElement && $this->outranksTheDefault($product, $saleElement, $mapping, $options, $combination);
+        $renamed = null !== $reference && null !== $saleElement && $saleElement->getRef() !== $reference;
+
+        if (null === $numbers['price'] && null === $numbers['promoPrice'] && null === $numbers['weight'] && null === $numbers['stock'] && null === $ean && !$becomesDefault && !$renamed) {
+            return false;
+        }
+
+        $saleElement ??= ProductSaleElementsQuery::create()->filterByProductId($product->getId())->filterByIsDefault(true)->findOne();
 
         if (null === $saleElement) {
             throw new Refusal(new ReportMessage('The product has no default sale element'));
         }
 
+        $journal->hasSaleElement() || $journal->bindDefaultSaleElement($saleElement->getId());
+
         $currentPrice = ProductPriceQuery::create()->filterByProductSaleElementsId($saleElement->getId())->filterByCurrencyId($options->currencyId)->findOne();
         $price = $numbers['price'] ?? (float) $currentPrice?->getPrice();
         $promoPrice = $numbers['promoPrice'] ?? (float) $currentPrice?->getPromoPrice();
-        $onSale = null === $numbers['promoPrice'] ? (bool) $saleElement->getPromo() : $numbers['promoPrice'] > 0;
         $weight = $numbers['weight'] ?? (float) $saleElement->getWeight();
         $stock = $numbers['stock'] ?? (float) $saleElement->getQuantity();
         $ean = null === $ean ? $saleElement->getEanCode() : Gtin::normalize($ean);
+        $promoRefused = false;
 
-        $changed = null === $currentPrice
-            || !$this->same($price, (float) $currentPrice->getPrice())
-            || !$this->same($promoPrice, (float) $currentPrice->getPromoPrice())
+        // Each field the file changes goes by the listeners first: a refused one keeps the stored value.
+        if (null !== $currentPrice && $this->refuses($journal, 'price', $numbers['price'], $currentPrice->getPrice())) {
+            $price = (float) $currentPrice->getPrice();
+        }
+
+        if (null !== $currentPrice && $this->refuses($journal, 'promo_price', $numbers['promoPrice'], $currentPrice->getPromoPrice())) {
+            $promoPrice = (float) $currentPrice->getPromoPrice();
+            $promoRefused = true;
+        }
+
+        if ($this->refuses($journal, 'weight', $numbers['weight'], $saleElement->getWeight())) {
+            $weight = (float) $saleElement->getWeight();
+        }
+
+        if ($this->refuses($journal, 'stock', $numbers['stock'], $saleElement->getQuantity())) {
+            $stock = (float) $saleElement->getQuantity();
+        }
+
+        if ($ean !== $saleElement->getEanCode() && !$journal->allows('ean', null, null, $saleElement->getEanCode(), $ean, true)) {
+            $ean = $saleElement->getEanCode();
+        }
+
+        $onSale = null === $numbers['promoPrice'] || $promoRefused ? (bool) $saleElement->getPromo() : $numbers['promoPrice'] > 0;
+
+        $priceChanged = null === $currentPrice || !$this->same($price, (float) $currentPrice->getPrice());
+        $promoChanged = null !== $currentPrice && !$this->same($promoPrice, (float) $currentPrice->getPromoPrice());
+        $weightChanged = !$this->same($weight, (float) $saleElement->getWeight());
+        $stockChanged = !$this->same($stock, (float) $saleElement->getQuantity());
+        $eanChanged = $ean !== $saleElement->getEanCode();
+
+        $changed = $priceChanged
+            || $promoChanged
             || $onSale !== (bool) $saleElement->getPromo()
-            || !$this->same($weight, (float) $saleElement->getWeight())
-            || !$this->same($stock, (float) $saleElement->getQuantity())
-            || $ean !== $saleElement->getEanCode();
+            || $weightChanged
+            || $stockChanged
+            || $eanChanged
+            || $becomesDefault
+            || $renamed;
 
         if ($changed && $write) {
             $this->saleElements->update($product->getId(), $saleElement->getId(), new PSEUpdateDTO(
-                reference: $saleElement->getRef(),
+                reference: $reference ?? $saleElement->getRef(),
                 price: $price,
                 currencyId: $options->currencyId,
                 weight: $weight,
@@ -250,22 +544,72 @@ final readonly class RowProcessor
                 salePrice: $promoPrice,
                 onSale: $onSale,
                 isNew: (bool) $saleElement->getNewness(),
-                isDefault: true,
+                isDefault: (bool) $saleElement->getIsDefault() || $becomesDefault,
                 eanCode: $ean,
                 taxRuleId: (int) ProductQuery::create()->findPk($product->getId())->getTaxRuleId(),
             ));
+
+            foreach (['price' => $priceChanged, 'promo_price' => $promoChanged, 'weight' => $weightChanged, 'stock' => $stockChanged, 'ean' => $eanChanged] as $field => $wasWritten) {
+                !$wasWritten || $journal->wrote($field);
+            }
         }
 
         return $changed;
     }
 
-    private function updateFeatures(Product $product, ImportOptions $options, CatalogLookup $lookup, array $features, ?int $templateId, bool $write): bool
+    /**
+     * Whether the listeners refuse the new value of a number the file gives: only a value that differs from the stored one is put to them.
+     */
+    private function refuses(WriteJournal $journal, string $field, ?float $wanted, float|string|null $stored): bool
+    {
+        return null !== $wanted && !$this->same($wanted, (float) $stored) && !$journal->allows($field, null, null, StoredValues::number($stored), StoredValues::number($wanted), true);
+    }
+
+    /**
+     * Whether the sale element has a value of the default attribute that comes before the one of
+     * the sale element that is the default now.
+     *
+     * @param list<CombinationValue> $combination
+     */
+    private function outranksTheDefault(Product $product, ProductSaleElements $saleElement, ImportMapping $mapping, ImportOptions $options, array $combination): bool
+    {
+        $rule = $mapping->defaultCombination;
+
+        if (null === $rule || $saleElement->getIsDefault()) {
+            return false;
+        }
+
+        foreach ($combination as $value) {
+            if (mb_strtolower($value->name) !== mb_strtolower($rule->attribute)) {
+                continue;
+            }
+
+            $current = ProductSaleElementsQuery::create()->filterByProductId($product->getId())->filterByIsDefault(true)->filterById($saleElement->getId(), Criteria::NOT_EQUAL)->findOne();
+            $currentRank = \count($rule->preferred);
+
+            if (null === $current) {
+                return true;
+            }
+
+            if (!$value->attribute->planned) {
+                $held = AttributeCombinationQuery::create()->filterByProductSaleElementsId($current->getId())->filterByAttributeId($value->attribute->id)->findOne();
+                $title = null === $held ? null : AttributeAvI18nQuery::create()->filterById($held->getAttributeAvId())->filterByLocale($options->locale)->findOne()?->getTitle();
+                $currentRank = null === $title ? $currentRank : $rule->rankOf($title);
+            }
+
+            return $rule->rankOf($value->title) < $currentRank;
+        }
+
+        return false;
+    }
+
+    private function updateFeatures(Product $product, ImportOptions $options, CatalogLookup $lookup, array $features, ?int $templateId, bool $write, WriteJournal $journal): bool
     {
         $changed = false;
 
-        foreach ($features as [$feature, $values]) {
+        foreach ($features as [$feature, $values, $locale, $name, $titles]) {
             $planned = $feature->planned || [] !== array_filter($values, static fn (Resolved $value): bool => $value->planned);
-            $held = $planned
+            $held = $feature->planned
                 ? []
                 : FeatureProductQuery::create()->filterByProductId($product->getId())->filterByFeatureId($feature->id)->find()->toKeyValue('Id', 'FeatureAvId');
             $heldIds = array_map('intval', array_values($held));
@@ -277,7 +621,16 @@ final readonly class RowProcessor
                 continue;
             }
 
+            $featureLocale = $locale ?? $options->locale;
+            $stored = $feature->planned ? null : $this->stored->feature($product->getId(), (int) $feature->id, $featureLocale);
+
+            if (!$journal->allows('feature', $name, $featureLocale, $stored, StoredValues::joined($titles))) {
+                continue;
+            }
+
             $changed = true;
+            $feature = $lookup->materialize($feature);
+            $values = array_map($lookup->materialize(...), $values);
 
             if (!$write) {
                 continue;
@@ -292,20 +645,26 @@ final readonly class RowProcessor
             }
 
             foreach ($values as $value) {
-                $this->products->setFeatureValue($product->getId(), new ProductFeatureDTO($feature->id, $value->id, false, $options->locale));
+                $this->products->setFeatureValue($product->getId(), new ProductFeatureDTO($feature->id, $value->id, false, $featureLocale));
             }
+
+            $journal->wrote('feature', $name, $featureLocale, $feature->id);
         }
 
         return $changed;
     }
 
-    private function assertCreatable(SourceRow $row, ImportMapping $mapping, array $numbers): void
+    private function assertCreatable(SourceRow $row, ImportMapping $mapping, ImportOptions $options, array $numbers, bool $productExists): void
     {
         $missing = [];
 
-        foreach ([CatalogField::Title, CatalogField::Category] as $field) {
-            if (null === $this->text($row, $mapping, $field)) {
-                $missing[] = $field->value;
+        if (!$productExists) {
+            if (null === $this->localized($row, $mapping, $options, CatalogField::Title, $options->locale)) {
+                $missing[] = CatalogField::Title->value;
+            }
+
+            if (null === $this->text($row, $mapping, CatalogField::Category)) {
+                $missing[] = CatalogField::Category->value;
             }
         }
 
@@ -314,17 +673,135 @@ final readonly class RowProcessor
         }
 
         if ([] !== $missing) {
-            throw new Refusal(new ReportMessage('A product to create needs a value in: %fields', ['%fields' => implode(', ', $missing)]));
+            throw new Refusal(new ReportMessage($productExists ? 'A combination to create needs a value in: %fields' : 'A product to create needs a value in: %fields', ['%fields' => implode(', ', $missing)]));
         }
     }
 
-    private function assertUpdatable(Product $product, array $numbers, SourceRow $row, ImportMapping $mapping): void
+    private function assertUpdatable(Located $located, bool $combinations, array $numbers, SourceRow $row, ImportMapping $mapping): void
     {
+        if ($combinations || null !== $located->saleElement) {
+            return;
+        }
+
         $touchesTheSaleElement = null !== $numbers['price'] || null !== $numbers['promoPrice'] || null !== $numbers['weight'] || null !== $numbers['stock'] || null !== $this->text($row, $mapping, CatalogField::Ean);
 
-        if ($touchesTheSaleElement && ProductSaleElementsQuery::create()->filterByProductId($product->getId())->count() > 1) {
+        if ($touchesTheSaleElement && ProductSaleElementsQuery::create()->filterByProductId($located->product->getId())->count() > 1) {
             throw new Refusal(new ReportMessage('The product has combinations, which this version does not update yet'));
         }
+    }
+
+    /**
+     * @param list<CombinationValue> $combination
+     */
+    private function assertCombinationIsFree(Product $product, array $combination): void
+    {
+        $wanted = $this->combinationOf($combination);
+
+        if ([] === $wanted) {
+            return;
+        }
+
+        foreach (ProductSaleElementsQuery::create()->filterByProductId($product->getId())->find() as $other) {
+            if ($this->storedCombinationOf($other) === $wanted) {
+                throw new Refusal(new ReportMessage('The product already has a combination with these values, under the reference "%reference"', ['%reference' => (string) $other->getRef()]));
+            }
+        }
+    }
+
+    /**
+     * The core hands a new combination the sale element that has none, whatever it is called: a row
+     * never takes over the one a product holds under another reference, and a product that has
+     * combinations takes no sale element that names none.
+     *
+     * @param list<CombinationValue> $combination
+     */
+    private function assertCombinationCanBeAdded(Product $product, array $combination): void
+    {
+        $others = ProductSaleElementsQuery::create()->filterByProductId($product->getId())->find();
+
+        foreach ($others as $other) {
+            if ([] === $this->storedCombinationOf($other)) {
+                throw new Refusal(new ReportMessage('The product already has a sale element without combination, under the reference "%reference": a new combination would take it over', ['%reference' => (string) $other->getRef()]));
+            }
+        }
+
+        if ([] === $combination && $others->count() > 0) {
+            throw new Refusal(new ReportMessage('The line gives no value for the combination, and the product already has combinations'));
+        }
+    }
+
+    /**
+     * Creates what a created product will hold, for a simulation that reports it.
+     *
+     * @param list<array{0: Resolved, 1: list<Resolved>, 2: ?string, 3: string, 4: list<string>}> $features
+     */
+    private function settle(CatalogLookup $lookup, ?Resolved $category, ?Resolved $brand, ?Resolved $template, array $features): void
+    {
+        foreach ([$category, $template, $brand] as $resolved) {
+            null === $resolved || $lookup->materialize($resolved);
+        }
+
+        foreach ($features as [$feature, $values]) {
+            $lookup->materialize($feature);
+
+            foreach ($values as $value) {
+                $lookup->materialize($value);
+            }
+        }
+    }
+
+    /**
+     * @param list<CombinationValue> $combination
+     */
+    private function holdsTheCombination(ProductSaleElements $saleElement, array $combination): bool
+    {
+        $stored = $this->storedCombinationOf($saleElement);
+
+        foreach ($combination as $value) {
+            if (!$value->exists() || ($stored[$value->attribute->id] ?? null) !== $value->value->id) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param list<CombinationValue> $combination
+     *
+     * @return array<int, int> the value of each attribute, empty when one of them does not exist yet
+     */
+    private function combinationOf(array $combination): array
+    {
+        $values = [];
+
+        foreach ($combination as $value) {
+            if (!$value->exists()) {
+                return [];
+            }
+
+            $values[(int) $value->attribute->id] = (int) $value->value->id;
+        }
+
+        ksort($values);
+
+        return $values;
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    private function storedCombinationOf(ProductSaleElements $saleElement): array
+    {
+        $values = [];
+
+        foreach (AttributeCombinationQuery::create()->filterByProductSaleElementsId($saleElement->getId())->find() as $held) {
+            $values[(int) $held->getAttributeId()] = (int) $held->getAttributeAvId();
+        }
+
+        ksort($values);
+
+        return $values;
     }
 
     private function reasonOf(\Throwable $failure): string
@@ -336,18 +813,17 @@ final readonly class RowProcessor
     {
         $checked = [];
 
-        foreach ([CatalogField::Reference, CatalogField::Title, CatalogField::Brand, CatalogField::Template, CatalogField::Ean] as $field) {
-            $checked[(string) $mapping->headerFor($field)] = $this->text($row, $mapping, $field);
-        }
-
-        foreach (CategoryPath::split((string) $this->text($row, $mapping, CatalogField::Category)) as $level) {
-            $checked[(string) $mapping->headerFor(CatalogField::Category)] = $level;
-
-            $this->assertShortEnough($checked);
-            $checked = [];
+        foreach ($mapping->targets as $header => $target) {
+            if (\in_array($target->field, self::BOUNDED_FIELDS, true) || CatalogField::Attribute === $target->field) {
+                $checked[(string) $header] = trim($row->cells[$header] ?? '');
+            }
         }
 
         $this->assertShortEnough($checked);
+
+        foreach (CategoryPath::split((string) $this->text($row, $mapping, CatalogField::Category)) as $level) {
+            $this->assertShortEnough([(string) $mapping->headerFor(CatalogField::Category) => $level]);
+        }
 
         foreach (array_keys($mapping->featureHeaders()) as $header) {
             foreach ($this->featureTitles($row, (string) $header) as $title) {
@@ -388,7 +864,7 @@ final readonly class RowProcessor
             }
 
             try {
-                $numbers[$name] = (float) $this->numbers->parse($raw, $options->decimalSeparator);
+                $numbers[$name] = (float) $this->parsed($raw, $options);
             } catch (InvalidNumberException $invalid) {
                 throw new Refusal(new ReportMessage($invalid->getMessage(), $invalid->parameters + ['%column' => (string) $mapping->headerFor($field)]));
             }
@@ -408,22 +884,95 @@ final readonly class RowProcessor
         return null === $text ? null : $resolve($text);
     }
 
-    private function resolveFeatures(SourceRow $row, ImportMapping $mapping, CatalogLookup $lookup): array
+    private function resolveFeatures(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup): array
     {
         $features = [];
 
-        foreach ($mapping->featureHeaders() as $header => $name) {
-            $titles = $this->featureTitles($row, (string) $header);
+        foreach ($this->drivingColumns($mapping, $options, CatalogField::Feature) as ['header' => $header, 'name' => $name, 'locale' => $locale]) {
+            $titles = $this->featureTitles($row, $header);
 
             if ([] === $titles) {
                 continue;
             }
 
-            $feature = $lookup->feature($name);
-            $features[] = [$feature, array_map(static fn (string $title): Resolved => $lookup->featureValue($name, $feature, $title), $titles)];
+            $feature = $lookup->feature($name, $locale);
+            $features[] = [$feature, array_map(static fn (string $title): Resolved => $lookup->featureValue($name, $feature, $title, $locale), $titles), $locale, $name, $titles];
         }
 
         return $features;
+    }
+
+    /**
+     * @return list<CombinationValue>
+     */
+    private function resolveCombination(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogLookup $lookup): array
+    {
+        $combination = [];
+
+        foreach ($this->drivingColumns($mapping, $options, CatalogField::Attribute) as ['header' => $header, 'name' => $name, 'locale' => $locale]) {
+            $title = trim($row->cells[$header] ?? '');
+
+            if ('' === $title) {
+                continue;
+            }
+
+            $attribute = $lookup->attribute($name, $locale);
+            $combination[] = new CombinationValue($name, $attribute, $lookup->attributeValue($name, $attribute, $title, $locale), $title);
+        }
+
+        return $combination;
+    }
+
+    /**
+     * The columns that name the features, or the attributes, of a row: one per name, the one in the
+     * default language when there is one. A value is a single thing in the catalog, so the same
+     * value written in another language does not name another one.
+     *
+     * @return list<array{header: string, name: string, locale: string|null}>
+     */
+    private function drivingColumns(ImportMapping $mapping, ImportOptions $options, CatalogField $field): array
+    {
+        $driving = [];
+
+        foreach ($mapping->targets as $header => $target) {
+            if ($target->field !== $field) {
+                continue;
+            }
+
+            $key = mb_strtolower((string) $target->name);
+            $isDefault = null === $target->locale || $options->locale === $target->locale;
+
+            if (!isset($driving[$key]) || ($isDefault && !$this->isInDefaultLanguage($driving[$key]['locale'], $options))) {
+                $driving[$key] = ['header' => (string) $header, 'name' => (string) $target->name, 'locale' => $isDefault ? null : $target->locale];
+            }
+        }
+
+        return array_values($driving);
+    }
+
+    private function isInDefaultLanguage(?string $locale, ImportOptions $options): bool
+    {
+        return null === $locale || $options->locale === $locale;
+    }
+
+    /**
+     * @return list<ReportMessage>
+     */
+    private function ignoredColumns(SourceRow $row, ImportMapping $mapping, ImportOptions $options): array
+    {
+        $warnings = [];
+
+        foreach ([CatalogField::Feature, CatalogField::Attribute] as $field) {
+            $driving = array_column($this->drivingColumns($mapping, $options, $field), 'header');
+
+            foreach ($mapping->targets as $header => $target) {
+                if ($target->field === $field && !\in_array((string) $header, $driving, true) && '' !== trim($row->cells[$header] ?? '')) {
+                    $warnings[] = new ReportMessage('The column "%column" is not read: the values of "%name" are read from the column in the default language', ['%column' => (string) $header, '%name' => (string) $target->name]);
+                }
+            }
+        }
+
+        return $warnings;
     }
 
     /**
@@ -439,9 +988,9 @@ final readonly class RowProcessor
         return null === $cleaned || (null !== $stored && trim($this->htmlCleaner->clean($stored)) === $cleaned) ? $stored : $cleaned;
     }
 
-    private function html(SourceRow $row, ImportMapping $mapping, CatalogField $field): ?string
+    private function html(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogField $field, string $locale): ?string
     {
-        $text = $this->text($row, $mapping, $field);
+        $text = $this->localized($row, $mapping, $options, $field, $locale);
 
         if (null === $text) {
             return null;
@@ -450,6 +999,50 @@ final readonly class RowProcessor
         $clean = trim($this->htmlCleaner->clean($text));
 
         return '' === $clean ? null : $clean;
+    }
+
+    /**
+     * The languages a group of text fields is mapped in, the default one first.
+     *
+     * @param list<CatalogField> $fields
+     *
+     * @return list<string>
+     */
+    private function textLocales(ImportMapping $mapping, ImportOptions $options, array $fields): array
+    {
+        $locales = [$options->locale];
+
+        foreach ($fields as $field) {
+            foreach ($mapping->localesOf($field) as $locale) {
+                $locale ??= $options->locale;
+
+                if (!\in_array($locale, $locales, true)) {
+                    $locales[] = $locale;
+                }
+            }
+        }
+
+        return $locales;
+    }
+
+    /**
+     * The text of a field in a language: the default language reads the columns that name no language as well.
+     */
+    private function localized(SourceRow $row, ImportMapping $mapping, ImportOptions $options, CatalogField $field, string $locale): ?string
+    {
+        $headers = $locale === $options->locale
+            ? [$mapping->headerFor($field), $mapping->headerFor($field, $locale)]
+            : [$mapping->headerFor($field, $locale)];
+
+        foreach ($headers as $header) {
+            $value = null === $header ? '' : trim($row->cells[$header] ?? '');
+
+            if ('' !== $value) {
+                return $value;
+            }
+        }
+
+        return null;
     }
 
     private function text(SourceRow $row, ImportMapping $mapping, CatalogField $field): ?string
@@ -463,5 +1056,18 @@ final readonly class RowProcessor
     private function same(float $first, float $second): bool
     {
         return round($first, self::PRECISION) === round($second, self::PRECISION);
+    }
+
+    private function parsed(string $raw, ImportOptions $options): string
+    {
+        try {
+            return $this->numbers->parse($raw, $options->decimalSeparator);
+        } catch (InvalidNumberException $invalid) {
+            if (!$options->guessWhenSeparatorRefuses) {
+                throw $invalid;
+            }
+
+            return $this->numbers->parse($raw);
+        }
     }
 }

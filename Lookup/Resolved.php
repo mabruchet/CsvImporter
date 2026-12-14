@@ -16,12 +16,17 @@ namespace CsvImporter\Lookup;
 
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
 
+/**
+ * A reference of the catalog a row names. Planned means it does not exist yet; when it carries a
+ * key the lookup has not created it either, and only creates it once the importer asks to.
+ */
 #[Exclude]
 final readonly class Resolved
 {
     public function __construct(
         public ?int $id,
         public bool $planned,
+        public ?string $deferred = null,
     ) {
     }
 }

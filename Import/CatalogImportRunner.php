@@ -19,14 +19,18 @@ use CsvImporter\Job\ImportJobRepository;
 use CsvImporter\Job\JobStatus;
 use CsvImporter\Lookup\CatalogLookupFactory;
 use CsvImporter\Mapping\CatalogField;
+use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Mapping\MappingValidator;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Profile\ProfileRepository;
-use CsvImporter\Reader\CsvDialect;
-use CsvImporter\Reader\CsvDialectDetector;
-use CsvImporter\Reader\CsvFileReader;
+use CsvImporter\Reader\ReaderFactory;
+use CsvImporter\Reader\SourceRow;
+use CsvImporter\Reader\TabularReader;
 use CsvImporter\Reader\UnreadableFileException;
 use CsvImporter\Report\ReportMessage;
+use CsvImporter\Rule\RuleDefinitionException;
+use CsvImporter\Rule\RuleSet;
+use CsvImporter\Rule\RuleSetFactory;
 use Propel\Runtime\Propel;
 use Symfony\Component\Lock\LockFactory;
 use Thelia\Log\Tlog;
@@ -45,6 +49,8 @@ final readonly class CatalogImportRunner
         private CatalogLookupFactory $lookups,
         private LockFactory $locks,
         private ImagePass $images,
+        private ReaderFactory $readers,
+        private RuleSetFactory $ruleSets,
     ) {
     }
 
@@ -100,14 +106,24 @@ final readonly class CatalogImportRunner
         }
 
         try {
-            $reader = new CsvFileReader($job->getSourcePath(), $this->dialectOf($job->getSourcePath(), $profile->delimiter, $profile->encoding));
+            $rules = $this->ruleSets->fromArray($profile->mapping->rules);
+        } catch (RuleDefinitionException $refused) {
+            $this->refuse($job, [new ReportMessage(RuleValidator::REFUSED, ['%reason' => $refused->getMessage()])], 'The columns of the file cannot be imported as mapped');
+
+            return;
+        }
+
+        $decimalSeparator = $this->readers->decimalSeparatorOf($job->getSourcePath(), $profile->decimalSeparator);
+
+        try {
+            $reader = $this->readers->open($job->getSourcePath(), $profile->delimiter, $profile->encoding, $profile->mapping->sheet, $decimalSeparator);
         } catch (UnreadableFileException $unreadable) {
             $this->jobs->markFailed($job, new ReportMessage($unreadable->getMessage(), $unreadable->parameters));
 
             return;
         }
 
-        $missing = array_values(array_diff($profile->mapping->headers(), $reader->headers()));
+        $missing = array_values(array_diff($profile->mapping->headers(), $reader->headers(), $rules->producedColumns()));
 
         if ([] !== $missing) {
             $this->refuse($job, array_map(static fn (string $column): ReportMessage => new ReportMessage('The column "%column" of the profile is not in the file', ['%column' => $column]), $missing), 'The file does not match the profile');
@@ -128,14 +144,14 @@ final readonly class CatalogImportRunner
         Propel::disableInstancePooling();
 
         try {
-            $options = new ImportOptions($mode, $dryRun, Lang::getDefaultLanguage()->getLocale(), Currency::getDefaultCurrency()->getId(), $profile->decimalSeparator);
+            $options = new ImportOptions($mode, $dryRun, Lang::getDefaultLanguage()->getLocale(), Currency::getDefaultCurrency()->getId(), $decimalSeparator, true, (int) $job->getId(), (int) $profile->id, null === $profile->decimalSeparator && null !== $decimalSeparator);
             $this->jobs->markRunning($job, $this->count($reader));
 
-            if (!$imagesOnly && !$this->process($job, $reader, $profile->mapping, $options, $onRow)) {
+            if (!$imagesOnly && !$this->process($job, $reader, $profile->mapping, $options, $rules, $onRow)) {
                 return;
             }
 
-            if (!$this->images->run($job, $reader, $profile->mapping, $dryRun, $options->locale, $imagesDirectory, !$imagesOnly)) {
+            if (!$this->images->run($job, $reader, $profile->mapping, $dryRun, $options->locale, $imagesDirectory, !$imagesOnly, $this->preparation($rules, $options, $profile->mapping->headerFor(CatalogField::Reference)))) {
                 return;
             }
 
@@ -162,7 +178,7 @@ final readonly class CatalogImportRunner
         $this->jobs->markFailed($job, new ReportMessage($summary));
     }
 
-    private function process(CsvImporterJob $job, CsvFileReader $reader, $mapping, ImportOptions $options, ?\Closure $onRow): bool
+    private function process(CsvImporterJob $job, TabularReader $reader, ImportMapping $mapping, ImportOptions $options, RuleSet $rules, ?\Closure $onRow): bool
     {
         $lookup = $this->lookups->create($options);
         $referenceHeader = $mapping->headerFor(CatalogField::Reference);
@@ -171,16 +187,23 @@ final readonly class CatalogImportRunner
         $processed = 0;
 
         foreach ($reader->rows() as $row) {
-            $reference = null === $referenceHeader ? '' : ($row->cells[$referenceHeader] ?? '');
-            $key = mb_strtolower($reference);
+            $row = $this->prepared($row, $rules, $options, $referenceHeader);
 
-            if (null === $row->problem && '' !== $reference && isset($seen[$key])) {
-                $result = new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage('The reference was already processed at line %line', ['%line' => $seen[$key]]));
+            if ($row instanceof RowResult) {
+                $result = $row;
             } else {
-                $result = $this->processor->process($row, $mapping, $options, $lookup);
+                // A line is a sale element: its reference is the one a file may not repeat.
+                $reference = null === $referenceHeader ? '' : ($row->cells[$referenceHeader] ?? '');
+                $key = mb_strtolower($reference);
 
-                if ('' !== $reference && RowOutcome::Failed !== $result->outcome) {
-                    $seen[$key] = $row->lineNumber;
+                if (null === $row->problem && '' !== $reference && isset($seen[$key])) {
+                    $result = new RowResult($row->lineNumber, RowOutcome::Skipped, $reference, new ReportMessage('The reference was already processed at line %line', ['%line' => $seen[$key]]));
+                } else {
+                    $result = $this->processor->process($row, $mapping, $options, $lookup);
+
+                    if ('' !== $reference && RowOutcome::Failed !== $result->outcome) {
+                        $seen[$key] = $row->lineNumber;
+                    }
                 }
             }
 
@@ -203,6 +226,40 @@ final readonly class CatalogImportRunner
         return true;
     }
 
+    /**
+     * The row as the import reads it, before anything looks at its cells: the rules of the profile
+     * transform them here. A row a rule filters out or cannot compute is answered right away.
+     */
+    private function prepared(SourceRow $row, RuleSet $rules, ImportOptions $options, ?string $referenceHeader): SourceRow|RowResult
+    {
+        if (null !== $row->problem) {
+            return $row;
+        }
+
+        $outcome = $rules->apply($row->cells, $options->decimalSeparator);
+
+        if (null === $outcome->cells && $options->guessWhenSeparatorRefuses) {
+            $guessed = $rules->apply($row->cells, null);
+            $outcome = null === $guessed->cells ? $outcome : $guessed;
+        }
+
+        if (null !== $outcome->cells) {
+            return new SourceRow($row->lineNumber, $outcome->cells);
+        }
+
+        $reference = null === $referenceHeader ? null : trim($row->cells[$referenceHeader] ?? '');
+
+        return new RowResult($row->lineNumber, null === $outcome->skipReason ? RowOutcome::Failed : RowOutcome::Skipped, '' === $reference ? null : $reference, $outcome->skipReason ?? $outcome->failure);
+    }
+
+    /**
+     * The same transformation for the passes that read the file again: a row left out answers null.
+     */
+    private function preparation(RuleSet $rules, ImportOptions $options, ?string $referenceHeader): \Closure
+    {
+        return fn (SourceRow $row): ?SourceRow => ($prepared = $this->prepared($row, $rules, $options, $referenceHeader)) instanceof SourceRow ? $prepared : null;
+    }
+
     private function report(CsvImporterJob $job, RowResult $result): void
     {
         $this->jobs->addLine($job, $result->lineNumber, $result->outcome->value, $result->reference, $result->message);
@@ -216,7 +273,7 @@ final readonly class CatalogImportRunner
         }
     }
 
-    private function count(CsvFileReader $reader): int
+    private function count(TabularReader $reader): int
     {
         $count = 0;
 
@@ -225,10 +282,5 @@ final readonly class CatalogImportRunner
         }
 
         return $count;
-    }
-
-    private function dialectOf(string $path, ?string $delimiter, ?string $encoding): CsvDialect
-    {
-        return (new CsvDialectDetector())->resolve($path, $delimiter, $encoding);
     }
 }

@@ -19,8 +19,11 @@ use CsvImporter\Report\Refusal;
 use CsvImporter\Report\ReportMessage;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
+use Thelia\Core\Event\Attribute\AttributeAvCreateEvent;
+use Thelia\Core\Event\Attribute\AttributeCreateEvent;
 use Thelia\Core\Event\Feature\FeatureAvCreateEvent;
 use Thelia\Core\Event\Feature\FeatureCreateEvent;
+use Thelia\Core\Event\Template\TemplateAddAttributeEvent;
 use Thelia\Core\Event\Template\TemplateAddFeatureEvent;
 use Thelia\Core\Event\Template\TemplateCreateEvent;
 use Thelia\Core\Event\TheliaEvents;
@@ -28,6 +31,9 @@ use Thelia\Domain\Catalog\Brand\BrandFacade;
 use Thelia\Domain\Catalog\Brand\DTO\BrandCreateDTO;
 use Thelia\Domain\Catalog\Category\CategoryFacade;
 use Thelia\Domain\Catalog\Category\DTO\CategoryCreateDTO;
+use Thelia\Model\AttributeAvQuery;
+use Thelia\Model\AttributeQuery;
+use Thelia\Model\AttributeTemplateQuery;
 use Thelia\Model\BrandQuery;
 use Thelia\Model\CategoryQuery;
 use Thelia\Model\FeatureAvQuery;
@@ -41,6 +47,9 @@ final class CatalogLookup
     private array $known = [];
     private array $pending = [];
     private array $creations = [];
+
+    /** @var array<string, array{kind: string, name: string, create: \Closure, parent: ?Resolved}> */
+    private array $creators = [];
 
     public function __construct(
         private readonly CategoryFacade $categories,
@@ -69,7 +78,9 @@ final class CatalogLookup
                     ->filterByParent((int) $parent->id)
                     ->useCategoryI18nQuery()->filterByLocale($this->locale)->filterByTitle($segment)->endUse()
                     ->findOne()?->getId(),
-                fn (): int => $this->categories->create(new CategoryCreateDTO($segment, $this->locale, (int) $parent->id, true))->getId(),
+                fn (): int => $this->categories->create(new CategoryCreateDTO($segment, $this->locale, (int) $this->materialize($parent)->id, true))->getId(),
+                true,
+                $parent,
             );
         }
 
@@ -91,6 +102,7 @@ final class CatalogLookup
                 ->useBrandI18nQuery()->filterByLocale($this->locale)->filterByTitle($name)->endUse()
                 ->findOne()?->getId(),
             fn (): int => $this->brands->create(new BrandCreateDTO($name, $this->locale, true))->getId(),
+            true,
         );
     }
 
@@ -110,44 +122,109 @@ final class CatalogLookup
 
                 return $event->getTemplate()->getId();
             },
+            true,
         );
     }
 
-    public function feature(string $name): Resolved
+    /**
+     * @param string|null $locale the language of the name, the one of the import when null
+     */
+    public function feature(string $name, ?string $locale = null): Resolved
     {
+        $locale ??= $this->locale;
+
         return $this->resolve(
             'feature',
-            $name,
+            $this->keyIn($locale, $name),
             $name,
             false,
-            fn (): ?int => FeatureQuery::create()
-                ->useFeatureI18nQuery()->filterByLocale($this->locale)->filterByTitle($name)->endUse()
+            static fn (): ?int => FeatureQuery::create()
+                ->useFeatureI18nQuery()->filterByLocale($locale)->filterByTitle($name)->endUse()
                 ->findOne()?->getId(),
-            function () use ($name): int {
-                $event = (new FeatureCreateEvent())->setLocale($this->locale)->setTitle($name)->setAddToAllTemplates(0);
+            function () use ($name, $locale): int {
+                // The event adds the feature to every template unless it carries the integer zero.
+                $event = (new FeatureCreateEvent())->setLocale($locale)->setTitle($name)->setAddToAllTemplates(0);
                 $this->dispatcher->dispatch($event, TheliaEvents::FEATURE_CREATE);
 
                 return $event->getFeature()->getId();
             },
+            true,
         );
     }
 
-    public function featureValue(string $featureName, Resolved $feature, string $value): Resolved
+    /**
+     * @param string|null $locale the language of the value, the one of the import when null
+     */
+    public function featureValue(string $featureName, Resolved $feature, string $value, ?string $locale = null): Resolved
     {
+        $locale ??= $this->locale;
+
         return $this->resolve(
             'feature value',
-            $featureName.' = '.$value,
+            $this->keyIn($locale, $featureName.' = '.$value),
             $featureName.' = '.$value,
             $feature->planned,
-            fn (): ?int => FeatureAvQuery::create()
+            static fn (): ?int => FeatureAvQuery::create()
                 ->filterByFeatureId((int) $feature->id)
-                ->useFeatureAvI18nQuery()->filterByLocale($this->locale)->filterByTitle($value)->endUse()
+                ->useFeatureAvI18nQuery()->filterByLocale($locale)->filterByTitle($value)->endUse()
                 ->findOne()?->getId(),
-            function () use ($feature, $value): int {
-                $event = (new FeatureAvCreateEvent())->setLocale($this->locale)->setTitle($value)->setFeatureId($feature->id);
+            function () use ($feature, $value, $locale): int {
+                $event = (new FeatureAvCreateEvent())->setLocale($locale)->setTitle($value)->setFeatureId($this->materialize($feature)->id);
                 $this->dispatcher->dispatch($event, TheliaEvents::FEATURE_AV_CREATE);
 
                 return $event->getFeatureAv()->getId();
+            },
+            true,
+            $feature,
+        );
+    }
+
+    /**
+     * @param string|null $locale the language of the name, the one of the import when null
+     */
+    public function attribute(string $name, ?string $locale = null): Resolved
+    {
+        $locale ??= $this->locale;
+
+        return $this->resolve(
+            'attribute',
+            $this->keyIn($locale, $name),
+            $name,
+            false,
+            static fn (): ?int => AttributeQuery::create()
+                ->useAttributeI18nQuery()->filterByLocale($locale)->filterByTitle($name)->endUse()
+                ->findOne()?->getId(),
+            function () use ($name, $locale): int {
+                // The event adds the attribute to every template unless it carries the integer zero.
+                $event = (new AttributeCreateEvent())->setLocale($locale)->setTitle($name)->setAddToAllTemplates(0);
+                $this->dispatcher->dispatch($event, TheliaEvents::ATTRIBUTE_CREATE);
+
+                return $event->getAttribute()->getId();
+            },
+        );
+    }
+
+    /**
+     * @param string|null $locale the language of the value, the one of the import when null
+     */
+    public function attributeValue(string $attributeName, Resolved $attribute, string $value, ?string $locale = null): Resolved
+    {
+        $locale ??= $this->locale;
+
+        return $this->resolve(
+            'attribute value',
+            $this->keyIn($locale, $attributeName.' = '.$value),
+            $attributeName.' = '.$value,
+            $attribute->planned,
+            static fn (): ?int => AttributeAvQuery::create()
+                ->filterByAttributeId((int) $attribute->id)
+                ->useAttributeAvI18nQuery()->filterByLocale($locale)->filterByTitle($value)->endUse()
+                ->findOne()?->getId(),
+            function () use ($attribute, $value, $locale): int {
+                $event = (new AttributeAvCreateEvent())->setLocale($locale)->setTitle($value)->setAttributeId($attribute->id);
+                $this->dispatcher->dispatch($event, TheliaEvents::ATTRIBUTE_AV_CREATE);
+
+                return $event->getAttributeAv()->getId();
             },
         );
     }
@@ -159,6 +236,40 @@ final class CatalogLookup
         }
 
         $this->dispatcher->dispatch(new TemplateAddFeatureEvent(TemplateQuery::create()->findPk($templateId), $featureId), TheliaEvents::TEMPLATE_ADD_FEATURE);
+    }
+
+    public function linkAttributeToTemplate(int $templateId, int $attributeId): void
+    {
+        if (AttributeTemplateQuery::create()->filterByTemplateId($templateId)->filterByAttributeId($attributeId)->count() > 0) {
+            return;
+        }
+
+        $this->dispatcher->dispatch(new TemplateAddAttributeEvent(TemplateQuery::create()->findPk($templateId), $attributeId), TheliaEvents::TEMPLATE_ADD_ATTRIBUTE);
+    }
+
+    /**
+     * Creates what a deferred reference stands for, once the importer knows the row may use it.
+     * A simulation creates nothing but reports the creation, and a reference that exists is returned as it is.
+     */
+    public function materialize(Resolved $resolved): Resolved
+    {
+        if (null === $resolved->deferred) {
+            return $resolved;
+        }
+
+        $key = $resolved->deferred;
+
+        $current = $this->pending[$key] ?? $this->known[$key] ?? null;
+
+        if (null !== $current && null === $current->deferred) {
+            return $current;
+        }
+
+        $creator = $this->creators[$key];
+        null === $creator['parent'] || $this->materialize($creator['parent']);
+        $this->creations[] = new PlannedCreation($creator['kind'], $creator['name']);
+
+        return $this->pending[$key] = $this->dryRun ? new Resolved(null, true) : new Resolved(($creator['create'])(), false);
     }
 
     public function commit(): array
@@ -177,7 +288,12 @@ final class CatalogLookup
         $this->creations = [];
     }
 
-    private function resolve(string $kind, string $key, string $name, bool $parentPlanned, \Closure $find, \Closure $create): Resolved
+    private function keyIn(string $locale, string $key): string
+    {
+        return $locale === $this->locale ? $key : $locale.'|'.$key;
+    }
+
+    private function resolve(string $kind, string $key, string $name, bool $parentPlanned, \Closure $find, \Closure $create, bool $deferred = false, ?Resolved $parent = null): Resolved
     {
         $cacheKey = $kind.'|'.mb_strtolower($key);
 
@@ -193,6 +309,12 @@ final class CatalogLookup
 
         if (!$this->createMissing) {
             throw new Refusal(new ReportMessage('The %kind "%name" does not exist', ['%kind' => $kind, '%name' => $name]));
+        }
+
+        if ($deferred) {
+            $this->creators[$cacheKey] = ['kind' => $kind, 'name' => $name, 'create' => $create, 'parent' => $parent];
+
+            return $this->pending[$cacheKey] = new Resolved(null, true, $cacheKey);
         }
 
         $this->creations[] = new PlannedCreation($kind, $name);

@@ -18,7 +18,7 @@ use PHPUnit\Framework\TestCase;
 
 final class TranslationCatalogTest extends TestCase
 {
-    private const SOURCE_DIRECTORIES = ['Admin', 'Controller', 'Import', 'Image', 'Lookup', 'Mapping', 'Parsing', 'Reader', 'Job'];
+    private const SOURCE_DIRECTORIES = ['Admin', 'Controller', 'Import', 'Image', 'Lookup', 'Mapping', 'Parsing', 'Reader', 'Job', 'Rule'];
 
     /** English texts that are not shown to the administrator: logs, developer errors, fragments */
     private const NOT_DISPLAYED = [
@@ -26,7 +26,14 @@ final class TranslationCatalogTest extends TestCase
         'The export file cannot be written',
         'The decimal separator is a dot or a comma',
         'The screens need a back-office request',
+        'Not a decimal number',
         'The column "',
+        'The profile version "',
+        'The sheet of a profile is a name',
+        'The rules of a profile are a list',
+        'The language of the column "',
+        'The grouping of a profile is either a parent column or key columns with a prefix',
+        'The default combination of a profile names an attribute and a list of preferred values',
     ];
 
     public function testEveryMessageTheScreensCanShowIsTranslatedInFrench(): void

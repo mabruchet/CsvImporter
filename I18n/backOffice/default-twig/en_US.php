@@ -27,6 +27,11 @@ return [
     'field.image' => 'Image',
     'field.ean' => 'EAN',
     'field.feature' => 'Feature',
+    'field.product_reference' => 'Product reference',
+    'field.meta_title' => 'Meta title',
+    'field.meta_description' => 'Meta description',
+    'field.meta_keywords' => 'Meta keywords',
+    'field.attribute' => 'Attribute',
     'outcome.created' => 'Created',
     'outcome.updated' => 'Updated',
     'outcome.unchanged' => 'Unchanged',
@@ -41,4 +46,6 @@ return [
     'kind.template' => 'template',
     'kind.feature' => 'feature',
     'kind.feature value' => 'feature value',
+    'kind.attribute' => 'attribute',
+    'kind.attribute value' => 'attribute value',
 ];

@@ -23,6 +23,7 @@ use CsvImporter\Admin\ScreenRenderer;
 use CsvImporter\Admin\UploadRefused;
 use CsvImporter\Admin\UploadStore;
 use CsvImporter\Import\ImportMode;
+use CsvImporter\Import\RuleValidator;
 use CsvImporter\Job\ImportJobRepository;
 use CsvImporter\Job\JobStatus;
 use CsvImporter\Mapping\HeaderGuesser;
@@ -31,9 +32,8 @@ use CsvImporter\Mapping\MappingValidator;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
-use CsvImporter\Reader\CsvDialectDetector;
-use CsvImporter\Reader\CsvFileReader;
 use CsvImporter\Reader\CsvFormula;
+use CsvImporter\Reader\ReaderFactory;
 use CsvImporter\Reader\UnreadableFileException;
 use CsvImporter\Report\ReportMessage;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -63,6 +63,7 @@ final readonly class ImportScreenController
     private const WAITING_SECONDS = 60;
     private const STALLED_SECONDS = 300;
     private const NAME_LENGTH = 100;
+    private const SAMPLE_LINES = 20;
     private const SIMULATION_LIFETIME = 86400;
     private const OUTCOMES = ['created', 'updated', 'unchanged', 'skipped', 'failed', 'warning', 'creation', 'image', 'info'];
 
@@ -76,6 +77,7 @@ final readonly class ImportScreenController
         private ImportJobRepository $jobs,
         private ProfileRepository $profiles,
         private MappingValidator $validator,
+        private RuleValidator $ruleValidator,
         private MappingFormReader $mappingReader,
         private JobStarter $launcher,
         private ReportPresenter $presenter,
@@ -221,8 +223,12 @@ final readonly class ImportScreenController
             return $this->back($request, 'csvimporter.job', $target, $unreadable->getMessage(), $unreadable->parameters);
         }
 
-        ['mapping' => $mapping, 'errors' => $errors] = $this->mappingReader->read($headers, $request->request->all('columns'));
-        $issues = [...$errors, ...$this->validator->validate($mapping, $mode)];
+        ['mapping' => $mapping, 'errors' => $errors] = $this->mappingReader->read($headers, $request->request->all('columns'), $profile->mapping);
+        $issues = [
+            ...$errors,
+            ...$this->validator->validate($mapping, $mode),
+            ...$this->ruleValidator->validate($mapping, $this->sampleOf($job, $profile, $mapping), $profile->decimalSeparator),
+        ];
 
         if ([] !== $issues) {
             foreach ($issues as $issue) {
@@ -492,8 +498,8 @@ final readonly class ImportScreenController
         return [
             'columns' => $columns,
             'fields' => MappingFormReader::offeredFields(),
-            'missing_columns' => array_values(array_diff($profile->mapping->headers(), $headers)),
-            'mapping_issues' => array_map($this->presenter->text(...), $this->validator->validate($profile->mapping, $mode)),
+            'missing_columns' => array_values(array_diff($profile->mapping->headers(), $headers, $this->ruleValidator->producedColumns($profile->mapping))),
+            'mapping_issues' => array_map($this->presenter->text(...), [...$this->validator->validate($profile->mapping, $mode), ...$this->ruleValidator->validate($profile->mapping)]),
         ];
     }
 
@@ -552,7 +558,37 @@ final readonly class ImportScreenController
             throw new UnreadableFileException('The file is no longer available: stage it again');
         }
 
-        return (new CsvFileReader($job->getSourcePath(), (new CsvDialectDetector())->resolve($job->getSourcePath(), $profile->delimiter, $profile->encoding)))->headers();
+        return (new ReaderFactory())->open($job->getSourcePath(), $profile->delimiter, $profile->encoding, $profile->mapping->sheet, $profile->decimalSeparator)->headers();
+    }
+
+    /**
+     * The first lines of the file, by column, for the rules to be tried on: none when the mapping has no rule.
+     *
+     * @return list<array<string, string>>
+     */
+    private function sampleOf(CsvImporterJob $job, ImportProfile $profile, ImportMapping $mapping): array
+    {
+        if ([] === $mapping->rules) {
+            return [];
+        }
+
+        $sample = [];
+
+        try {
+            foreach ((new ReaderFactory())->open($job->getSourcePath(), $profile->delimiter, $profile->encoding, $mapping->sheet, $profile->decimalSeparator)->rows() as $row) {
+                if (null === $row->problem) {
+                    $sample[] = $row->cells;
+                }
+
+                if (\count($sample) >= self::SAMPLE_LINES) {
+                    break;
+                }
+            }
+        } catch (UnreadableFileException) {
+            return [];
+        }
+
+        return $sample;
     }
 
     private function tokenIsValid(Request $request): bool

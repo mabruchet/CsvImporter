@@ -25,7 +25,7 @@ use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobRowQuery;
 use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
-use CsvImporter\Reader\CsvFileReader;
+use CsvImporter\Reader\ReaderFactory;
 use CsvImporter\Reader\UnreadableFileException;
 use CsvImporter\Report\ReportMessage;
 use Propel\Runtime\ActiveQuery\Criteria;
@@ -141,7 +141,7 @@ final class ImportCatalogCommand extends ContainerAwareCommand
         }
 
         try {
-            $headers = (new CsvFileReader($path))->headers();
+            $headers = (new ReaderFactory())->open($path, null, null, null)->headers();
         } catch (UnreadableFileException $unreadable) {
             $style->error($this->render(new ReportMessage($unreadable->getMessage(), $unreadable->parameters)));
 
