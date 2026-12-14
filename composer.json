@@ -6,7 +6,8 @@
         "thelia/installer": "~1.1",
         "symfony/html-sanitizer": "^7.4",
         "symfony/lock": "^7.4",
-        "symfony/process": "^7.4"
+        "symfony/process": "^7.4",
+        "openspout/openspout": "^4.33"
     },
     "extra": {
         "installer-name": "CsvImporter"
