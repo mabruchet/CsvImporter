@@ -62,8 +62,8 @@ final class ToolsHook extends BaseHook
             return;
         }
 
+        // No id: the Tools page lists the entries of the menu section once more, and an id repeated on a page is invalid
         $event->add([
-            'id' => 'csv-importer-menu-entry',
             'class' => '',
             'url' => $this->urls->generate('csvimporter.index'),
             'title' => Translator::getInstance()->trans('Catalog import', [], 'csvimporter.bo.default-twig'),
