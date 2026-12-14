@@ -1,0 +1,34 @@
+{
+    "version": 2,
+    "sheet": "Tarif",
+    "columns": {
+        "REF": {"field": "reference"},
+        "REF_PARENT": {"field": "product_reference"},
+        "MODELE": {"field": "title", "locale": "fr_FR"},
+        "MODEL_EN": {"field": "title", "locale": "en_US"},
+        "ACCROCHE": {"field": "chapo", "locale": "fr_FR"},
+        "DESCRIPTIF": {"field": "description", "locale": "fr_FR"},
+        "META_TITRE": {"field": "meta_title", "locale": "fr_FR"},
+        "META_DESC": {"field": "meta_description", "locale": "fr_FR"},
+        "TAILLE": {"field": "attribute", "name": "Taille"},
+        "PRIX_ACHAT": {"field": "price"},
+        "STOCK": {"field": "stock"},
+        "POIDS_G": {"field": "weight"},
+        "EAN": {"field": "ean"},
+        "FAMILLE": {"field": "category"},
+        "MARQUE": {"field": "brand"},
+        "COULEUR": {"field": "feature", "name": "Couleur", "locale": "fr_FR"}
+    },
+    "rules": [
+        {"type": "filter", "column": "FAMILLE", "notIn": ["PIECES DETACHEES"], "reason": "Family not sold"},
+        {"type": "regex", "column": "REF", "target": "REF_PARENT", "pattern": "/^(.+)-[A-Z0-9]{1,3}$/", "replacement": "$1"},
+        {"type": "case", "column": "MODELE", "keep": ["ABS", "LED", "DOT"]},
+        {"type": "coefficient", "column": "PRIX_ACHAT", "factor": "1.8", "ending": "0.90"},
+        {"type": "unit", "column": "POIDS_G", "from": "g", "to": "kg"},
+        {"type": "map", "column": "COULEUR", "values": {"NR": "Noir", "BL": "Blanc"}},
+        {"type": "map", "column": "FAMILLE", "values": {"CASQUES JET": "Casques > Jet"}},
+        {"type": "fixed", "column": "MARQUE", "value": "Acme"}
+    ],
+    "grouping": {"parentColumn": "REF_PARENT"},
+    "defaultCombination": {"attribute": "Taille", "preferred": ["M", "38", "42"]}
+}

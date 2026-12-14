@@ -38,11 +38,16 @@ final readonly class MappingFormReader
     }
 
     /**
+     * The screen shows a field and a name per column. What it does not show, and the mapping
+     * already holds, is kept: the language of a column whose field is unchanged, the columns of
+     * combinations, the columns the file does not have, the sheet, the rules, the grouping and
+     * the default combination.
+     *
      * @param list<string> $headers
      *
      * @return array{mapping: ImportMapping, errors: list<ReportMessage>}
      */
-    public function read(array $headers, mixed $posted): array
+    public function read(array $headers, mixed $posted, ?ImportMapping $current = null): array
     {
         $columns = \is_array($posted) ? $posted : [];
         $targets = [];
@@ -51,6 +56,13 @@ final readonly class MappingFormReader
         foreach ($headers as $index => $header) {
             $column = $columns[$index] ?? null;
             $value = \is_array($column) && \is_string($column['field'] ?? null) ? $column['field'] : self::IGNORED;
+            $kept = $current?->targetOf($header);
+
+            if (CatalogField::Attribute === $kept?->field && (self::IGNORED === $value || CatalogField::Attribute->value === $value)) {
+                $targets[$header] = $kept;
+
+                continue;
+            }
 
             if (self::IGNORED === $value) {
                 continue;
@@ -64,8 +76,10 @@ final readonly class MappingFormReader
                 continue;
             }
 
+            $locale = $kept?->field === $field ? $kept->locale : null;
+
             if (CatalogField::Feature !== $field) {
-                $targets[$header] = new ColumnTarget($field);
+                $targets[$header] = new ColumnTarget($field, null, $locale);
 
                 continue;
             }
@@ -78,9 +92,22 @@ final readonly class MappingFormReader
                 continue;
             }
 
-            $targets[$header] = new ColumnTarget($field, $name);
+            $targets[$header] = new ColumnTarget($field, $name, $locale);
         }
 
-        return ['mapping' => new ImportMapping($targets), 'errors' => $errors];
+        if (null === $current) {
+            return ['mapping' => new ImportMapping($targets), 'errors' => $errors];
+        }
+
+        foreach ($current->targets as $header => $target) {
+            if (!\in_array((string) $header, $headers, true)) {
+                $targets[(string) $header] = $target;
+            }
+        }
+
+        return [
+            'mapping' => new ImportMapping($targets, $current->sheet, $current->rules, $current->grouping, $current->defaultCombination),
+            'errors' => $errors,
+        ];
     }
 }
