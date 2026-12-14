@@ -248,6 +248,7 @@ return [
     'The rules of the profile cannot be applied: %reason' => 'Les règles du profil ne peuvent pas être appliquées : %reason',
     'The rules fail on the first lines of the file: %reason' => 'Les règles échouent sur les premières lignes du fichier : %reason',
     'The field %field was kept: %reason' => 'Le champ %field a été conservé : %reason',
+    '%count fields were kept: %reason' => '%count champs ont été conservés : %reason',
     'The sale element "%reference" belongs to the product "%owner", not to "%parent"' => 'La déclinaison "%reference" appartient au produit "%owner", pas à "%parent"',
     'The product already has a sale element without combination, under the reference "%reference": a new combination would take it over' => 'Le produit a déjà une déclinaison sans combinaison, sous la référence "%reference" : une nouvelle combinaison la reprendrait',
     'The line gives no value for the combination, and the product already has combinations' => 'La ligne ne donne aucune valeur de combinaison alors que le produit a déjà des déclinaisons',

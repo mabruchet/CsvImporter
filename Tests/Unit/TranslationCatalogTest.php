@@ -52,7 +52,7 @@ final class TranslationCatalogTest extends TestCase
                 foreach ($matches[1] as $literal) {
                     $text = str_replace("\\'", "'", $literal);
 
-                    if (1 === preg_match('/^[A-Z][a-z]+ .{8,}/', $text) && !str_contains($text, '%s') && !str_contains($text, '%d') && !\in_array($text, self::NOT_DISPLAYED, true) && !isset($catalog[$text])) {
+                    if (1 === preg_match('/^(?:[A-Z][a-z]+|%count [a-z]+) .{8,}/', $text) && !str_contains($text, '%s') && !str_contains($text, '%d') && !\in_array($text, self::NOT_DISPLAYED, true) && !isset($catalog[$text])) {
                         $missing[$text] = $file->getFilename();
                     }
                 }
