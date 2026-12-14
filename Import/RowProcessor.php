@@ -118,7 +118,7 @@ final readonly class RowProcessor
             }
 
             $connection?->commit();
-            $result = $result->withCreations($lookup->commit());
+            $result = $result->withCreations($lookup->commit())->withKept($journal->kept());
         } catch (Refusal $refusal) {
             $this->abandon($connection, $lookup);
 

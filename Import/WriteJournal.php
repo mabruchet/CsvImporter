@@ -22,7 +22,7 @@ use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 /**
  * What happens to the fields of one row: it asks the listeners before a field of an existing
- * product or combination is written, keeps the answers they refused as warnings, and remembers
+ * product or combination is written, keeps the answers they refused as warnings (or counts those they kept quietly), and remembers
  * which fields were written to tell the listeners once the row is committed.
  */
 #[Exclude]
@@ -30,6 +30,9 @@ final class WriteJournal
 {
     /** @var list<ReportMessage> */
     private array $warnings = [];
+
+    /** @var array<string, int> */
+    private array $kept = [];
 
     /** @var array<string, array{field: string, name: ?string, locale: ?string, featureId: ?int}> */
     private array $written = [];
@@ -106,10 +109,27 @@ final class WriteJournal
             return true;
         }
 
+        if ($event->isQuiet()) {
+            $reason = (string) $event->refusalReason();
+            $this->kept[$reason] = ($this->kept[$reason] ?? 0) + 1;
+
+            return false;
+        }
+
         $label = $field.(null === $name ? '' : ' '.$name).(null === $locale ? '' : ' ('.$locale.')');
         $this->warnings[] = new ReportMessage('The field %field was kept: %reason', ['%field' => $label, '%reason' => (string) $event->refusalReason()]);
 
         return false;
+    }
+
+    /**
+     * How many fields the listeners kept without a warning, by reason.
+     *
+     * @return array<string, int>
+     */
+    public function kept(): array
+    {
+        return $this->kept;
     }
 
     public function wrote(string $field, ?string $name = null, ?string $locale = null, ?int $featureId = null): void

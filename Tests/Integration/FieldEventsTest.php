@@ -46,6 +46,9 @@ final class FieldEventsTest extends IntegrationTestCase
     /** @var (callable(FieldWriteEvent): ?string)|null */
     private $refusal;
 
+    /** @var (callable(FieldWriteEvent): ?string)|null */
+    private $keeping;
+
     private ?\Closure $fieldListener = null;
     private ?\Closure $writtenListener = null;
 
@@ -58,6 +61,8 @@ final class FieldEventsTest extends IntegrationTestCase
             $this->fieldEvents[] = $event;
             $reason = null === $this->refusal ? null : ($this->refusal)($event);
             null === $reason || $event->refuse($reason);
+            $kept = null === $this->keeping ? null : ($this->keeping)($event);
+            null === $kept || $event->keep($kept);
         };
         $this->writtenListener = function (RowWrittenEvent $event): void {
             $this->writtenEvents[] = $event;
@@ -329,6 +334,73 @@ final class FieldEventsTest extends IntegrationTestCase
         self::assertStringContainsString('The field %field was kept: %reason', $warnings[0]);
         self::assertStringContainsString("description ($other)", $warnings[0]);
         self::assertStringContainsString('edited by hand', $warnings[0]);
+    }
+
+    private function importThreeRows(bool $second, bool $dryRun = false): \CsvImporter\Model\CsvImporterJob
+    {
+        $this->fieldEvents = [];
+        $this->writtenEvents = [];
+        $rows = [];
+
+        foreach ([1, 2, 3] as $number) {
+            $rows[] = $this->{$second ? 'second' : 'first'}([0 => 'EV-'.$number, 11 => $this->ean($number + ($second ? 20 : 10))]);
+        }
+
+        return $this->importCsv($this->csv([self::HEADER, ...$rows]), ImportMode::CreateOrUpdate, $dryRun, ',', $this->mapping());
+    }
+
+    /**
+     * @return list<array{key: string, parameters: array<string, string>}>
+     */
+    private function warningMessages(\CsvImporter\Model\CsvImporterJob $job): array
+    {
+        return array_map(static function ($line): array {
+            $message = \CsvImporter\Report\ReportMessage::fromJson((string) $line->getMessage());
+
+            return ['key' => $message->key, 'parameters' => $message->parameters];
+        }, $this->reportLines($job, 'warning'));
+    }
+
+    public function testTheFieldsAListenerKeepsQuietlyAreCountedInOneLineOfTheReport(): void
+    {
+        $this->importThreeRows(false);
+        $default = $this->locale();
+        $this->keeping = static fn (FieldWriteEvent $event): ?string => \in_array($event->field, ['title', 'chapo'], true) && $default === $event->locale ? 'x' : null;
+
+        $job = $this->importThreeRows(true);
+
+        self::assertSame(3, $job->getUpdatedRows());
+        self::assertSame('Mug one', $this->product('EV-1')->getTitle(), 'the kept field keeps its value');
+        self::assertSame('<p>Long <i>two</i></p>', $this->product('EV-1')->getDescription(), 'the other fields are written');
+        self::assertSame([['key' => '%count fields were kept: %reason', 'parameters' => ['%count' => '6', '%reason' => 'x']]], $this->warningMessages($job));
+        self::assertSame(0, \count(array_filter($this->warningMessages($job), static fn (array $message): bool => 'The field %field was kept: %reason' === $message['key'])));
+    }
+
+    public function testQuietKeepsAndRefusalsShareTheReportAsASummaryPlusOneWarningPerRefusedField(): void
+    {
+        $this->importThreeRows(false);
+        $default = $this->locale();
+        $this->keeping = static fn (FieldWriteEvent $event): ?string => \in_array($event->field, ['title', 'chapo'], true) && $default === $event->locale ? 'x' : null;
+        $this->refusal = static fn (FieldWriteEvent $event): ?string => 'meta_title' === $event->field ? 'edited by hand' : null;
+
+        $job = $this->importThreeRows(true);
+
+        $messages = $this->warningMessages($job);
+        self::assertCount(4, $messages);
+        self::assertCount(1, array_filter($messages, static fn (array $message): bool => '%count fields were kept: %reason' === $message['key'] && '6' === $message['parameters']['%count'] && 'x' === $message['parameters']['%reason']));
+        self::assertCount(3, array_filter($messages, static fn (array $message): bool => 'The field %field was kept: %reason' === $message['key'] && 'edited by hand' === $message['parameters']['%reason']));
+    }
+
+    public function testASimulationCountsTheQuietKeepsAsTheImportDoes(): void
+    {
+        $this->importThreeRows(false);
+        $default = $this->locale();
+        $this->keeping = static fn (FieldWriteEvent $event): ?string => \in_array($event->field, ['title', 'chapo'], true) && $default === $event->locale ? 'x' : null;
+
+        $job = $this->importThreeRows(true, dryRun: true);
+
+        self::assertSame([['key' => '%count fields were kept: %reason', 'parameters' => ['%count' => '6', '%reason' => 'x']]], $this->warningMessages($job));
+        self::assertSame('Mug one', $this->product('EV-1')->getTitle());
     }
 
     public function testEveryFieldAListenerRefusesKeepsItsValueAndTheRowCountsAsUnchanged(): void

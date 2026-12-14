@@ -184,6 +184,7 @@ final readonly class CatalogImportRunner
         $referenceHeader = $mapping->headerFor(CatalogField::Reference);
         $counts = [];
         $seen = [];
+        $kept = [];
         $processed = 0;
 
         foreach ($reader->rows() as $row) {
@@ -210,6 +211,11 @@ final readonly class CatalogImportRunner
             ++$processed;
             $counts[$result->outcome->value] = ($counts[$result->outcome->value] ?? 0) + 1;
             $this->report($job, $result);
+
+            foreach ($result->kept as $reason => $count) {
+                $kept[$reason] = ($kept[$reason] ?? 0) + $count;
+            }
+
             null === $onRow || $onRow($result);
 
             if (0 === $processed % self::PROGRESS_STEP) {
@@ -222,6 +228,10 @@ final readonly class CatalogImportRunner
         }
 
         $this->jobs->saveProgress($job, $processed, $counts);
+
+        foreach ($kept as $reason => $count) {
+            $this->jobs->addLine($job, 0, 'warning', null, new ReportMessage('%count fields were kept: %reason', ['%count' => (string) $count, '%reason' => (string) $reason]));
+        }
 
         return true;
     }

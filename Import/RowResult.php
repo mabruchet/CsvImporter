@@ -27,11 +27,20 @@ final readonly class RowResult
         public ?ReportMessage $message = null,
         public array $warnings = [],
         public array $creations = [],
+        public array $kept = [],
     ) {
     }
 
     public function withCreations(array $creations): self
     {
-        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $creations);
+        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $creations, $this->kept);
+    }
+
+    /**
+     * @param array<string, int> $kept fields kept without a warning, by reason
+     */
+    public function withKept(array $kept): self
+    {
+        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $this->creations, $kept);
     }
 }
