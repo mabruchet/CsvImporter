@@ -14,7 +14,7 @@ declare(strict_types=1);
 
 namespace CsvImporter\Admin;
 
-use CsvImporter\Reader\CsvFileReader;
+use CsvImporter\Reader\ReaderFactory;
 use CsvImporter\Reader\UnreadableFileException;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -26,8 +26,9 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 final readonly class UploadStore
 {
     public const MAX_BYTES = 50 * 1024 * 1024;
+    public const MAX_WORK_FILE_BYTES = 512 * 1024 * 1024;
 
-    private const EXTENSIONS = ['csv', 'txt', 'tsv'];
+    private const EXTENSIONS = ['csv', 'txt', 'tsv', 'xlsx'];
     public const MAX_COLUMNS = 200;
     private const MAX_NAME_LENGTH = 120;
 
@@ -45,7 +46,7 @@ final readonly class UploadStore
     public function store(?UploadedFile $file): array
     {
         if (null === $file) {
-            throw new UploadRefused('Choose a CSV file');
+            throw new UploadRefused('Choose a CSV or Excel file');
         }
 
         if (!$file->isValid()) {
@@ -57,29 +58,70 @@ final readonly class UploadStore
         }
 
         if (!\in_array(strtolower($file->getClientOriginalExtension()), self::EXTENSIONS, true)) {
-            throw new UploadRefused('The file must be a .csv, .tsv or .txt file');
+            throw new UploadRefused('The file must be a .csv, .tsv, .txt or .xlsx file');
         }
 
-        try {
-            $headers = (new CsvFileReader($file->getPathname()))->headers();
-        } catch (UnreadableFileException $unreadable) {
-            throw new UploadRefused($unreadable->getMessage(), $unreadable->parameters);
+        return $this->stage($file->getPathname(), strtolower($file->getClientOriginalExtension()), $file->getClientOriginalName());
+    }
+
+    /**
+     * Takes a file the application produced itself, such as a work file, into the folder of the staged files, after
+     * the checks an uploaded file goes through, except that its size has a ceiling of its own, a merged work file being larger than a deposit, so that the screens recognize it as theirs.
+     *
+     * @return array{path: string, name: string, headers: list<string>}
+     *
+     * @throws UploadRefused
+     */
+    public function stageFromPath(string $path, string $displayName): array
+    {
+        if (is_link($path) || !is_file($path) || !is_readable($path)) {
+            throw new UploadRefused('The file cannot be read');
         }
 
-        if (\count($headers) > self::MAX_COLUMNS) {
-            throw new UploadRefused('The file has more than %max columns', ['%max' => (string) self::MAX_COLUMNS]);
+        $size = filesize($path);
+
+        if (false === $size || $size > self::MAX_WORK_FILE_BYTES) {
+            throw new UploadRefused('The file is larger than %limit MB', ['%limit' => (string) (self::MAX_WORK_FILE_BYTES / 1024 / 1024)]);
         }
 
-        $directory = $this->directory();
-        $path = $directory.'/'.bin2hex(random_bytes(16)).'.csv';
+        $extension = strtolower(pathinfo($path, \PATHINFO_EXTENSION));
 
-        if (!@copy($file->getPathname(), $path)) {
+        if (!\in_array($extension, self::EXTENSIONS, true)) {
+            throw new UploadRefused('The file must be a .csv, .tsv, .txt or .xlsx file');
+        }
+
+        return $this->stage($path, $extension, $displayName);
+    }
+
+    /**
+     * @return array{path: string, name: string, headers: list<string>}
+     */
+    private function stage(string $sourcePath, string $clientExtension, string $clientName): array
+    {
+        $extension = 'xlsx' === $clientExtension ? 'xlsx' : 'csv';
+        $path = $this->directory().'/'.bin2hex(random_bytes(16)).'.'.$extension;
+
+        if (!@copy($sourcePath, $path)) {
             throw new UploadRefused('The file could not be stored');
         }
 
         chmod($path, 0o600);
 
-        return ['path' => $path, 'name' => $this->displayName($file->getClientOriginalName()), 'headers' => $headers];
+        try {
+            $headers = (new ReaderFactory())->open($path, null, null, null)->headers();
+        } catch (UnreadableFileException $unreadable) {
+            @unlink($path);
+
+            throw new UploadRefused($unreadable->getMessage(), $unreadable->parameters);
+        }
+
+        if (\count($headers) > self::MAX_COLUMNS) {
+            @unlink($path);
+
+            throw new UploadRefused('The file has more than %max columns', ['%max' => (string) self::MAX_COLUMNS]);
+        }
+
+        return ['path' => $path, 'name' => $this->displayName($clientName), 'headers' => $headers];
     }
 
     /**
@@ -135,7 +177,7 @@ final readonly class UploadStore
 
     private function imagesPathOf(string $stagedPath): string
     {
-        return substr($stagedPath, 0, -\strlen('.csv')).'.images';
+        return substr($stagedPath, 0, -\strlen('.'.pathinfo($stagedPath, \PATHINFO_EXTENSION))).'.images';
     }
 
     private function directory(): string
