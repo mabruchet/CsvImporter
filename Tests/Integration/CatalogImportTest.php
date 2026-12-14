@@ -25,7 +25,9 @@ use Propel\Runtime\Propel;
 use Thelia\Domain\Catalog\Product\Identifier\Gtin;
 use Thelia\Model\BrandQuery;
 use Thelia\Model\CategoryQuery;
+use Thelia\Model\FeatureI18nQuery;
 use Thelia\Model\FeatureProductQuery;
+use Thelia\Model\FeatureTemplateQuery;
 use Thelia\Model\ProductSaleElementsQuery;
 use Thelia\Model\RewritingUrlQuery;
 use Thelia\Model\TemplateQuery;
@@ -95,6 +97,23 @@ final class CatalogImportTest extends IntegrationTestCase
         self::assertCount(1, BrandQuery::create()->useBrandI18nQuery()->filterByTitle('Marque CSV')->endUse()->find());
         self::assertCount(1, TemplateQuery::create()->useTemplateI18nQuery()->filterByName('Gabarit CSV')->endUse()->find());
         self::assertSame(1, FeatureProductQuery::create()->filterByProductId($this->product('CSVIT-1')->getId())->count());
+    }
+
+    public function testAFeatureCreatedByTheImportIsLinkedToTheTemplateOfItsProductOnly(): void
+    {
+        $this->importCsv($this->csv([
+            ['Référence', 'Désignation', 'Prix HT', 'Famille', 'Gabarit', 'C:Matière unique CSV'],
+            ['CSVIT-TPL', 'Chaise gabarit', '10,00', 'Maison CSV', 'Gabarit CSV', 'Bois'],
+        ]));
+
+        $feature = FeatureI18nQuery::create()->filterByTitle('Matière unique CSV')->findOne();
+        self::assertNotNull($feature);
+
+        $templates = FeatureTemplateQuery::create()->filterByFeatureId($feature->getId())->find();
+        $product = $this->product('CSVIT-TPL');
+
+        self::assertCount(1, $templates);
+        self::assertSame($product->getTemplateId(), $templates[0]->getTemplateId());
     }
 
     public function testACreatedProductIsReachableByARewrittenUrl(): void

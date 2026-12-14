@@ -19,11 +19,13 @@ use CsvImporter\Admin\JobStarter;
 use CsvImporter\Admin\UploadStore;
 use CsvImporter\CsvImporter;
 use CsvImporter\Import\CatalogImportRunner;
+use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobQuery;
 use CsvImporter\Model\CsvImporterJobRowQuery;
 use CsvImporter\Model\CsvImporterProfileQuery;
 use CsvImporter\Model\Map\CsvImporterJobTableMap;
+use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -112,12 +114,13 @@ final class ImportScreensTest extends WebIntegrationTestCase
     {
         $this->loginAs($this->factory->admin());
         $page = $this->get('/admin/tools');
-        self::assertCount(1, $page->filter('a#csv-importer-menu-entry[href$="/admin/csv-importer"]'));
+        self::assertCount(1, $page->filter('[data-testid="bo-main-nav"] a[href$="/admin/csv-importer"]'));
+        self::assertCount(0, $page->filter('[id="csv-importer-menu-entry"]'), 'the Tools page repeats the menu entries, an id would be on the page twice');
 
         $this->loginAs($this->factory->restrictedAdmin(['admin.tools' => [AccessManager::VIEW]]));
         $page = $this->get('/admin/tools');
         self::assertCount(1, $page->filter('[data-testid="bo-nav-tools"]'));
-        self::assertCount(0, $page->filter('#csv-importer-menu-entry'));
+        self::assertCount(0, $page->filter('a[href$="/admin/csv-importer"]'));
     }
 
     public function testWithoutTheModuleAccessTheScreenAndEveryActionAreForbidden(): void
@@ -384,6 +387,50 @@ final class ImportScreensTest extends WebIntegrationTestCase
         $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingOf($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
 
         self::assertSame($jobs, CsvImporterJobQuery::create()->count());
+    }
+
+    public function testAMappingSavedFromTheScreenKeepsTheRulesOfItsProfile(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;12,50;Cuisine SCR\n");
+        $rule = ['type' => 'coefficient', 'column' => 'Prix HT', 'factor' => '1.5'];
+        $this->withRules($draft, [$rule]);
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'save', '_token' => $this->token()]);
+
+        $mapping = $this->profileOf($draft)->mapping;
+        self::assertNull($mapping->targetOf('Titre'), 'the mapping of the screen was saved');
+        self::assertSame([$rule], $mapping->rules);
+    }
+
+    public function testRulesThatFailOnTheFirstLinesOfTheFileKeepTheMappingFromBeingSaved(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;douze;Cuisine SCR\n");
+        $this->withRules($draft, [['type' => 'coefficient', 'column' => 'Prix HT', 'factor' => '1.5']]);
+        $jobs = CsvImporterJobQuery::create()->count();
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
+
+        self::assertResponseRedirects('/admin/csv-importer/job/'.$draft->getId());
+        $this->client->followRedirect();
+        self::assertSelectorExists('[data-testid="bo-flash-error"]');
+        self::assertNotNull($this->profileOf($draft)->mapping->targetOf('Titre'), 'the profile was not saved');
+        self::assertSame($jobs, CsvImporterJobQuery::create()->count(), 'no simulation was started');
+    }
+
+    public function testRulesThatCannotBeReadKeepTheMappingFromBeingSaved(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;12,50;Cuisine SCR\n");
+        $this->withRules($draft, [['type' => 'multiply', 'column' => 'Prix HT']]);
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
+
+        self::assertResponseRedirects('/admin/csv-importer/job/'.$draft->getId());
+        $this->client->followRedirect();
+        self::assertSelectorExists('[data-testid="bo-flash-error"]');
+        self::assertNotNull($this->profileOf($draft)->mapping->targetOf('Titre'), 'the profile was not saved');
     }
 
     public function testTheBackgroundRunRefusesAnImportWhoseMappingChangedAfterTheRequest(): void
@@ -681,6 +728,34 @@ final class ImportScreensTest extends WebIntegrationTestCase
         \assert($job instanceof CsvImporterJob);
 
         return $job;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rules
+     */
+    private function withRules(CsvImporterJob $draft, array $rules): void
+    {
+        $profile = $this->profileOf($draft);
+        (new ProfileRepository())->save(new ImportProfile($profile->id, $profile->name, $profile->delimiter, $profile->encoding, $profile->decimalSeparator, new ImportMapping($profile->mapping->targets, null, $rules)));
+    }
+
+    private function profileOf(CsvImporterJob $job): ImportProfile
+    {
+        $profile = (new ProfileRepository())->find((int) $job->getProfileId());
+        \assert(null !== $profile);
+
+        return $profile;
+    }
+
+    /**
+     * @return array{columns: array<int, array{field: string, name: string}>}
+     */
+    private function mappingWithTheTitleIgnored(CsvImporterJob $draft): array
+    {
+        $posted = $this->mappingOf($draft);
+        $posted['columns'][1]['field'] = '';
+
+        return $posted;
     }
 
     /**

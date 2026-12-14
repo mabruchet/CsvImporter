@@ -16,14 +16,14 @@ namespace CsvImporter\Image;
 
 use CsvImporter\Import\RowOutcome;
 use CsvImporter\Job\ImportJobRepository;
+use CsvImporter\Lookup\SaleElementLocator;
 use CsvImporter\Mapping\CatalogField;
 use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobRowQuery;
-use CsvImporter\Reader\CsvFileReader;
+use CsvImporter\Reader\TabularReader;
 use CsvImporter\Report\ReportMessage;
 use Thelia\Log\Tlog;
-use Thelia\Model\ProductQuery;
 
 final readonly class ImagePass
 {
@@ -37,7 +37,7 @@ final readonly class ImagePass
     ) {
     }
 
-    public function run(CsvImporterJob $job, CsvFileReader $reader, ImportMapping $mapping, bool $dryRun, string $locale, ?string $imagesDirectory, bool $skipRefusedRows = true): bool
+    public function run(CsvImporterJob $job, TabularReader $reader, ImportMapping $mapping, bool $dryRun, string $locale, ?string $imagesDirectory, bool $skipRefusedRows = true, ?\Closure $prepare = null): bool
     {
         $header = $mapping->headerFor(CatalogField::Image);
         $referenceHeader = $mapping->headerFor(CatalogField::Reference);
@@ -52,6 +52,11 @@ final readonly class ImagePass
         foreach ($reader->rows() as $row) {
             if (0 === ++$scanned % self::TOUCH_STEP && !$this->jobs->touch($job)) {
                 return false;
+            }
+
+            // A row the rules of the profile leave out has no image to load; the others are read as the import read them.
+            if (null !== $prepare && null === $row->problem && null === ($row = $prepare($row))) {
+                continue;
             }
 
             $cell = trim($row->cells[$header] ?? '');
@@ -70,7 +75,7 @@ final readonly class ImagePass
                 continue;
             }
 
-            $product = ProductQuery::create()->findOneByRef($reference);
+            $product = SaleElementLocator::locate($mapping, $row->cells, $reference)->product;
 
             if (null === $product && !$dryRun) {
                 continue;

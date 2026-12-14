@@ -26,6 +26,9 @@ final readonly class ImportOptions
         public int $currencyId,
         public ?string $decimalSeparator = null,
         public bool $createMissingReferences = true,
+        public int $jobId = 0,
+        public int $profileId = 0,
+        public bool $guessWhenSeparatorRefuses = false,
     ) {
     }
 }
