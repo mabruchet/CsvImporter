@@ -22,6 +22,7 @@ final readonly class ColumnTarget
     public function __construct(
         public CatalogField $field,
         public ?string $name = null,
+        public ?string $locale = null,
     ) {
     }
 }

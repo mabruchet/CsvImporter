@@ -17,9 +17,13 @@ namespace CsvImporter\Mapping;
 enum CatalogField: string
 {
     case Reference = 'reference';
+    case ProductReference = 'product_reference';
     case Title = 'title';
     case Chapo = 'chapo';
     case Description = 'description';
+    case MetaTitle = 'meta_title';
+    case MetaDescription = 'meta_description';
+    case MetaKeywords = 'meta_keywords';
     case Price = 'price';
     case PromoPrice = 'promo_price';
     case Stock = 'stock';
@@ -31,4 +35,15 @@ enum CatalogField: string
     case Ean = 'ean';
     case Feature = 'feature';
     case Attribute = 'attribute';
+
+    /**
+     * True for the fields that hold a text per language.
+     */
+    public function isLocalized(): bool
+    {
+        return match ($this) {
+            self::Title, self::Chapo, self::Description, self::MetaTitle, self::MetaDescription, self::MetaKeywords, self::Feature, self::Attribute => true,
+            default => false,
+        };
+    }
 }

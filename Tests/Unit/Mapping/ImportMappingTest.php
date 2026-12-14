@@ -88,15 +88,15 @@ final class ImportMappingTest extends TestCase
         self::assertSame('The field "%field" is mapped to several columns', $issues[0]->key);
     }
 
-    public function testACombinationColumnIsRefusedForNow(): void
+    public function testACombinationColumnIsAccepted(): void
     {
         $issues = (new MappingValidator())->validate(new ImportMapping([
             'Réf' => new ColumnTarget(CatalogField::Reference),
             'D:Taille' => new ColumnTarget(CatalogField::Attribute, 'Taille'),
+            'D:Largeur' => new ColumnTarget(CatalogField::Attribute, 'Largeur'),
         ]), ImportMode::CreateOrUpdate);
 
-        self::assertCount(1, $issues);
-        self::assertSame('The column "%column" holds combinations, which this version does not import yet', $issues[0]->key);
+        self::assertSame([], $issues);
     }
 
     public function testAValidMappingHasNoIssue(): void
