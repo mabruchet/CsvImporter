@@ -124,7 +124,7 @@ final class CatalogLookup
                 ->useFeatureI18nQuery()->filterByLocale($this->locale)->filterByTitle($name)->endUse()
                 ->findOne()?->getId(),
             function () use ($name): int {
-                $event = (new FeatureCreateEvent())->setLocale($this->locale)->setTitle($name)->setAddToAllTemplates(false);
+                $event = (new FeatureCreateEvent())->setLocale($this->locale)->setTitle($name)->setAddToAllTemplates(0);
                 $this->dispatcher->dispatch($event, TheliaEvents::FEATURE_CREATE);
 
                 return $event->getFeature()->getId();
