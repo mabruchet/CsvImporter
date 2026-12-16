@@ -22,6 +22,7 @@ use CsvImporter\Import\CatalogImportRunner;
 use CsvImporter\Import\HtmlCleaner;
 use CsvImporter\Import\ImportMode;
 use CsvImporter\Import\RowProcessor;
+use CsvImporter\Import\StockAnnouncementFlusher;
 use CsvImporter\Import\StoredValues;
 use CsvImporter\Job\ImportJobRepository;
 use CsvImporter\Lookup\CatalogLookupFactory;
@@ -36,6 +37,7 @@ use CsvImporter\Profile\ProfileRepository;
 use CsvImporter\Reader\CsvFileReader;
 use CsvImporter\Reader\ReaderFactory;
 use CsvImporter\Rule\RuleSetFactory;
+use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\FlockStore;
@@ -94,7 +96,7 @@ trait ImportTestSupport
         return $job;
     }
 
-    private function runner(): CatalogImportRunner
+    private function runner(?StockAnnouncementFlusher $stockAnnouncements = null): CatalogImportRunner
     {
         $container = static::getContainer();
         $lookups = new CatalogLookupFactory(
@@ -113,6 +115,7 @@ trait ImportTestSupport
             new ImagePass(new ImageSourceParser(), new ImageFetcher($this->imageClient ?? new MockHttpClient(static fn () => throw new \LogicException('No image should be requested'))), new ProductImageLoader($container->get(MediaFacade::class)), new ImportJobRepository()),
             new ReaderFactory(),
             new RuleSetFactory(new NumberParser()),
+            $stockAnnouncements ?? new StockAnnouncementFlusher(new ServiceLocator([])),
         );
     }
 
