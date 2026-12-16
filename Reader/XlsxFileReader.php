@@ -58,47 +58,61 @@ final class XlsxFileReader implements TabularReader
      *
      * @throws UnreadableFileException
      */
-    public function __construct(private readonly string $path, private readonly ?string $sheet = null, private readonly int $maxUncompressedBytes = self::MAX_UNCOMPRESSED_BYTES, private readonly ?string $decimalSeparator = null)
+    public function __construct(private readonly string $path, private readonly ?string $sheet = null, private readonly int $maxUncompressedBytes = self::MAX_UNCOMPRESSED_BYTES, private readonly ?string $decimalSeparator = null, private readonly int $headerLines = 1)
     {
+        if (!\in_array($headerLines, HeaderNames::LINES, true)) {
+            throw new \InvalidArgumentException('headerLines is 1 or 2');
+        }
+
         $this->assertSafeArchive();
 
-        $header = null;
+        $header = [];
 
-        foreach ($this->stream() as [$line, $cells]) {
+        foreach ($this->stream(1 === $headerLines) as [$line, $cells]) {
             if (!$this->isEmpty($cells)) {
-                $header = [$line, $cells];
+                $header[] = [$line, $cells];
 
-                break;
+                if (\count($header) === $headerLines) {
+                    break;
+                }
             }
         }
 
-        if (null === $header) {
+        if ([] === $header) {
             throw new UnreadableFileException('The file is empty');
         }
 
-        [$this->headerLine, $cells] = $header;
+        if (\count($header) < $headerLines) {
+            throw new UnreadableFileException('The header spans two lines and the file has only one');
+        }
+
+        $this->headerLine = $header[$headerLines - 1][0];
         $columns = [];
 
-        foreach ($cells as $index => $cell) {
-            $name = trim($this->textOf($cell) ?? '');
+        if (1 === $headerLines) {
+            foreach ($header[0][1] as $index => $cell) {
+                $name = trim($this->textOf($cell) ?? '');
 
-            if ('' === $name) {
-                continue;
+                if ('' === $name) {
+                    continue;
+                }
+
+                if (\in_array($name, $columns, true)) {
+                    throw new UnreadableFileException('The column "%column" appears twice in the first line', ['%column' => $name]);
+                }
+
+                $columns[$index] = $name;
             }
-
-            if (\in_array($name, $columns, true)) {
-                throw new UnreadableFileException('The column "%column" appears twice in the first line', ['%column' => $name]);
-            }
-
-            $columns[$index] = $name;
+        } else {
+            $columns = HeaderNames::compose($this->headerTexts($header[0][1]), $this->headerTexts($header[1][1]));
         }
 
         if ([] === $columns) {
-            throw new UnreadableFileException('The first line of the file has no column name');
+            throw new UnreadableFileException(1 === $headerLines ? 'The first line of the file has no column name' : 'The header lines of the file have no column name');
         }
 
         $this->columns = $columns;
-        $this->width = $this->widthOf($cells);
+        $this->width = max(array_map($this->widthOf(...), array_column($header, 1)));
 
         $this->zeroPadded = (new XlsxFormulaScanner($this->path, $this->sheet))->inspect();
     }
@@ -106,6 +120,16 @@ final class XlsxFileReader implements TabularReader
     public function headers(): array
     {
         return array_values($this->columns);
+    }
+
+    /**
+     * @param array<int, Cell> $cells
+     *
+     * @return array<int, string>
+     */
+    private function headerTexts(array $cells): array
+    {
+        return array_map(fn (Cell $cell): string => trim($this->textOf($cell) ?? ''), $cells);
     }
 
     public function rows(): \Generator
@@ -146,11 +170,13 @@ final class XlsxFileReader implements TabularReader
     }
 
     /**
+     * @param bool $fillMergedCells false hands the cells over as the file holds them: the header of two lines carries a group to the right itself
+     *
      * @return \Generator<int, array{0: int, 1: array<int, Cell>}> the line, numbered as in the spreadsheet, and its cells by column index
      *
      * @throws UnreadableFileException
      */
-    private function stream(): \Generator
+    private function stream(bool $fillMergedCells = true): \Generator
     {
         $reader = new Reader($this->options());
 
@@ -169,7 +195,7 @@ final class XlsxFileReader implements TabularReader
                     }
                 }
 
-                yield [$line, $merged->fill($line, $cells)];
+                yield [$line, $fillMergedCells ? $merged->fill($line, $cells) : $cells];
             }
         } catch (OpenSpoutException) {
             throw new UnreadableFileException('The workbook cannot be read: check that it is a valid .xlsx file');

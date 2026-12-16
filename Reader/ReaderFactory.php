@@ -20,21 +20,22 @@ final readonly class ReaderFactory
 
     /**
      * The spreadsheet or the CSV file at the path, told apart by its extension and its first bytes. The decimal
-     * separator of the import is the one a number typed in a spreadsheet cell is handed over with.
+     * separator of the import is the one a number typed in a spreadsheet cell is handed over with. A header of two
+     * lines, a line of groups then the line of the columns, is named by HeaderNames.
      *
      * @throws UnreadableFileException
      */
-    public function open(string $path, ?string $delimiter, ?string $encoding, ?string $sheet, ?string $decimalSeparator = null): TabularReader
+    public function open(string $path, ?string $delimiter, ?string $encoding, ?string $sheet, ?string $decimalSeparator = null, int $headerLines = 1): TabularReader
     {
         if ('xlsx' === strtolower(pathinfo($path, \PATHINFO_EXTENSION))) {
             if (!$this->isZip($path)) {
                 throw new UnreadableFileException('The file is not a valid Excel workbook: save it again as .xlsx');
             }
 
-            return new XlsxFileReader($path, $sheet, XlsxFileReader::MAX_UNCOMPRESSED_BYTES, $decimalSeparator);
+            return new XlsxFileReader($path, $sheet, XlsxFileReader::MAX_UNCOMPRESSED_BYTES, $decimalSeparator, $headerLines);
         }
 
-        return new CsvFileReader($path, (new CsvDialectDetector())->resolve($path, $delimiter, $encoding));
+        return new CsvFileReader($path, (new CsvDialectDetector())->resolve($path, $delimiter, $encoding), $headerLines);
     }
 
     /**
