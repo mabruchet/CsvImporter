@@ -50,6 +50,7 @@ Le type du fichier se reconnaît à son extension : `.xlsx` est lu comme un clas
 - Une ligne fausse n'arrête pas l'import : elle est refusée avec son motif, les autres s'écrivent, chacune dans sa propre transaction.
 - Une cellule vide n'efface jamais le champ d'un produit existant.
 - Une référence répétée dans le fichier n'est traitée qu'une fois : la seconde ligne est écartée avec le numéro de la première. Le contrôle se fait après les règles du profil.
+- En-tête sur deux lignes : `Reader\ReaderFactory::open()` accepte un dernier argument `headerLines` (1 par défaut, ou 2). À 2, `Reader\HeaderNames` compose le nom de chaque colonne : le groupe de la première ligne (reporté à droite tant que sa cellule est vide, cellules fusionnées comprises), un espace, puis le titre de la seconde ligne. Une partie vide est omise. Les numéros de ligne des rapports restent ceux du fichier. Deux colonnes qui donnent le même nom après composition refusent le fichier. Avec 1, rien ne change.
 
 ## Classeurs xlsx
 

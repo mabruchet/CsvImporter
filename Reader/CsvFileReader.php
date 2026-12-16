@@ -30,8 +30,12 @@ final class CsvFileReader implements TabularReader
     private readonly array $columns;
     private readonly int $width;
 
-    public function __construct(private readonly string $path, ?CsvDialect $dialect = null)
+    public function __construct(private readonly string $path, ?CsvDialect $dialect = null, private readonly int $headerLines = 1)
     {
+        if (!\in_array($headerLines, HeaderNames::LINES, true)) {
+            throw new \InvalidArgumentException('headerLines is 1 or 2');
+        }
+
         $this->dialect = $dialect ?? (new CsvDialectDetector())->detect($path);
 
         if (1 !== \strlen($this->dialect->delimiter)) {
@@ -49,26 +53,59 @@ final class CsvFileReader implements TabularReader
 
         $columns = [];
 
-        foreach ($header as $index => $name) {
-            $name = CsvFormula::release(trim(ltrim($name, "\u{FEFF}")));
+        if (1 === $this->headerLines) {
+            foreach ($header[0] as $index => $name) {
+                $name = CsvFormula::release(trim(ltrim($name, "\u{FEFF}")));
 
-            if ('' === $name) {
-                continue;
+                if ('' === $name) {
+                    continue;
+                }
+
+                if (\in_array($name, $columns, true)) {
+                    throw new UnreadableFileException('The column "%column" appears twice in the first line', ['%column' => $name]);
+                }
+
+                $columns[$index] = $name;
             }
-
-            if (\in_array($name, $columns, true)) {
-                throw new UnreadableFileException('The column "%column" appears twice in the first line', ['%column' => $name]);
-            }
-
-            $columns[$index] = $name;
+        } else {
+            $columns = HeaderNames::compose($this->headerTexts($header[0]), $this->headerTexts($header[1]));
         }
 
         if ([] === $columns) {
-            throw new UnreadableFileException('The first line of the file has no column name');
+            throw new UnreadableFileException(1 === $this->headerLines ? 'The first line of the file has no column name' : 'The header lines of the file have no column name');
         }
 
         $this->columns = $columns;
-        $this->width = \count($header);
+        $this->width = 1 === $this->headerLines ? \count($header[0]) : max(\count($header[1]), $this->filledWidth($header[0]));
+    }
+
+    /**
+     * The width a line of groups asks for: up to its last cell that holds something, so that a separator left at its end
+     * does not widen the file past the line of the titles.
+     *
+     * @param array<int, string|null> $record
+     */
+    private function filledWidth(array $record): int
+    {
+        $width = 0;
+
+        foreach ($record as $index => $cell) {
+            if ('' !== trim((string) $cell)) {
+                $width = $index + 1;
+            }
+        }
+
+        return $width;
+    }
+
+    /**
+     * @param array<int, string|null> $record
+     *
+     * @return array<int, string>
+     */
+    private function headerTexts(array $record): array
+    {
+        return array_map(static fn (?string $cell): string => CsvFormula::release(trim(ltrim((string) $cell, "\u{FEFF}"))), $record);
     }
 
     public function headers(): array
@@ -222,21 +259,28 @@ final class CsvFileReader implements TabularReader
         fseek($handle, $start);
     }
 
+    /**
+     * @return array{0: list<array>, 1: int} the header records, the number of the last one in the file
+     */
     private function readHeader($handle): array
     {
         $line = 0;
+        $records = [];
 
         while (false !== $record = $this->readRecord($handle)) {
             ++$line;
 
             if ([null] !== $record) {
                 $this->assertReasonableSize($line, $record);
+                $records[] = $record;
 
-                return [$record, $line];
+                if (\count($records) === $this->headerLines) {
+                    return [$records, $line];
+                }
             }
         }
 
-        throw new UnreadableFileException('The file is empty');
+        throw new UnreadableFileException([] === $records ? 'The file is empty' : 'The header spans two lines and the file has only one');
     }
 
     private function readRecord($handle): array|false
