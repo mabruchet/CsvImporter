@@ -22,7 +22,7 @@ return [
     'A quoted cell is never closed' => 'Une cellule entre guillemets n\'est jamais fermée',
     'All' => 'Tout',
     'Another catalog import is running: start this one again when it is over' => 'Un autre import du catalogue est en cours : relancez celui-ci quand il sera terminé',
-    'CSV file' => 'Fichier CSV',
+    'File (CSV, TSV, TXT or XLSX)' => 'Fichier (CSV, TSV, TXT ou XLSX)',
     'Catalog import' => 'Import du catalogue',
     'Choose a CSV file' => 'Choisissez un fichier CSV',
     'Choose what the import may do' => 'Choisissez ce que l\'import peut faire',

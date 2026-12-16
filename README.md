@@ -194,7 +194,7 @@ Un module déposé après l'installation de la boutique n'a pas ses tables aprè
 
 ## Écrans du back-office
 
-Outils > Import de catalogue (thème `default-twig`). Dépôt du fichier (CSV ou xlsx), correspondance des colonnes, simulation, import réel, rapport (filtrable, téléchargeable en CSV).
+Outils > Import de catalogue (thème `default-twig`). Dépôt du fichier (`.csv`, `.tsv`, `.txt` ou `.xlsx`), correspondance des colonnes, simulation, import réel, rapport (filtrable, téléchargeable en CSV).
 
 - Droit propre au module (profil > modules) : lecture = voir jobs et rapports ; création = déposer, enregistrer la correspondance, simuler ; modification = importer pour de vrai. Attention : le droit de modification du module donne l'écriture dans le catalogue (produits, caractéristiques, images), quels que soient les droits du profil sur ces ressources.
 - Écritures en POST, jeton dans le corps ; journal `admin_log` sans cookie ni contenu du fichier.

@@ -106,6 +106,19 @@ final class ImportScreensTest extends WebIntegrationTestCase
         self::assertSame('Catalog import', trim($page->filter('h1')->text()));
     }
 
+    public function testTheFileFieldNamesAndAcceptsTheWorkbookTheServerReads(): void
+    {
+        $this->loginAs($this->factory->admin());
+
+        $page = $this->get('/admin/csv-importer');
+        $field = $page->filter('form[data-testid="csv-importer-upload-form"] input#csv-importer-file');
+
+        self::assertCount(1, $field);
+        self::assertContains('.xlsx', explode(',', (string) $field->attr('accept')));
+        self::assertContains('.csv', explode(',', (string) $field->attr('accept')));
+        self::assertSame('File (CSV, TSV, TXT or XLSX)', trim($page->filter('label[for="csv-importer-file"]')->text()));
+    }
+
     public function testTheUploadFormDoesNotSendTheImagesFieldWhenNoArchiveIsChosen(): void
     {
         $this->loginAs($this->factory->admin());
