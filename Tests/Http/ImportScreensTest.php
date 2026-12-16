@@ -55,9 +55,14 @@ final class ImportScreensTest extends WebIntegrationTestCase
     /** @var list<string> */
     private array $temporaryFiles = [];
 
+    private string $stagingDirectory;
+
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->stagingDirectory = sys_get_temp_dir().'/csv-importer-screens-'.bin2hex(random_bytes(6));
+        static::getContainer()->set(UploadStore::class, $this->uploadStore());
 
         $this->injector = new AdminSessionInjector();
         $this->getService('event_dispatcher')->addSubscriber($this->injector);
@@ -82,6 +87,8 @@ final class ImportScreensTest extends WebIntegrationTestCase
         foreach ($this->temporaryFiles as $file) {
             @unlink($file);
         }
+
+        $this->removeStagingDirectory();
 
         parent::tearDown();
     }
@@ -800,7 +807,26 @@ final class ImportScreensTest extends WebIntegrationTestCase
 
     private function projectDirectory(): string
     {
-        return (string) static::getContainer()->getParameter('kernel.project_dir');
+        return $this->stagingDirectory;
+    }
+
+    /**
+     * The screens stage the files under the project directory: the test gives them a directory of its own, so
+     * that what other tests or processes left in the real one does not change what it counts.
+     */
+    private function removeStagingDirectory(): void
+    {
+        if (!is_dir($this->stagingDirectory)) {
+            return;
+        }
+
+        $entries = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->stagingDirectory, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+
+        foreach ($entries as $entry) {
+            $entry->isDir() && !$entry->isLink() ? @rmdir($entry->getPathname()) : @unlink($entry->getPathname());
+        }
+
+        @rmdir($this->stagingDirectory);
     }
 
     private function runInTheBackground(CsvImporterJob $job): void

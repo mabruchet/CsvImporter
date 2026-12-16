@@ -51,6 +51,7 @@ final readonly class CatalogImportRunner
         private ImagePass $images,
         private ReaderFactory $readers,
         private RuleSetFactory $ruleSets,
+        private StockAnnouncementFlusher $stockAnnouncements,
     ) {
     }
 
@@ -219,6 +220,7 @@ final readonly class CatalogImportRunner
             null === $onRow || $onRow($result);
 
             if (0 === $processed % self::PROGRESS_STEP) {
+                $options->dryRun || $this->stockAnnouncements->flush();
                 $this->jobs->saveProgress($job, $processed, $counts);
 
                 if (!$this->jobs->touch($job)) {
@@ -227,6 +229,7 @@ final readonly class CatalogImportRunner
             }
         }
 
+        $options->dryRun || $this->stockAnnouncements->flush();
         $this->jobs->saveProgress($job, $processed, $counts);
 
         foreach ($kept as $reason => $count) {
