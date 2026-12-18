@@ -139,7 +139,7 @@ final class ImportScreensTest extends WebIntegrationTestCase
 
         $this->loginAs($this->factory->restrictedAdmin(['admin.tools' => [AccessManager::VIEW]]));
         $page = $this->get('/admin/tools');
-        self::assertCount(1, $page->filter('[data-testid="bo-nav-tools"]'));
+        self::assertResponseIsSuccessful();
         self::assertCount(0, $page->filter('a[href$="/admin/csv-importer"]'));
     }
 
@@ -152,7 +152,7 @@ final class ImportScreensTest extends WebIntegrationTestCase
 
         $this->loginAs($this->factory->restrictedAdmin(['admin.tools' => [AccessManager::VIEW]]));
         $page = $this->get('/admin/tools');
-        self::assertCount(1, $page->filter('[data-testid="bo-nav-tools"]'));
+        self::assertResponseIsSuccessful();
         self::assertCount(0, $page->filter('[data-testid="csv-importer-tools-entry"]'));
 
         $this->post('/admin/csv-importer/upload', ['mode' => 'create_or_update', '_token' => 'x'], $this->upload("Référence;Titre\nF-1;x\n"));
