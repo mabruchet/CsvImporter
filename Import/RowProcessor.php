@@ -178,17 +178,18 @@ final readonly class RowProcessor
         if ($createsProduct) {
             $category = $lookup->materialize($category);
             $template = null === $template ? null : $lookup->materialize($template);
+            [$creationLocale, $creationTitle] = $this->creationTitle($row, $mapping, $options) ?? [$options->locale, ''];
             $product = ProductQuery::create()->findPk($this->products->createWithPSE(new ProductWithPSECreateDTO(
                 ref: SaleElementLocator::parentReference($mapping, $row->cells, $reference),
-                title: (string) $this->localized($row, $mapping, $options, CatalogField::Title, $options->locale),
-                locale: $options->locale,
+                title: $creationTitle,
+                locale: $creationLocale,
                 defaultCategoryId: (int) $category->id,
                 price: (float) $numbers['price'],
                 currencyId: $options->currencyId,
                 templateId: $template?->id,
             ))->getId());
             $journal->bindProduct($product->getId(), false, true);
-            $journal->wrote('title', null, $options->locale);
+            $journal->wrote('title', null, $creationLocale);
             $journal->wrote('price');
             $journal->wrote('category');
             null === $template || $journal->wrote('template');
@@ -267,18 +268,43 @@ final readonly class RowProcessor
             $categoryChanged = false;
         }
 
+        $writeLocale = $options->locale;
+
+        if ('' === $title) {
+            // A product created from a title in another language has none in the default one: never write a title-less row there.
+            if ($chapo !== $product->getChapo() || $description !== $product->getDescription()) {
+                $warnings[] = new ReportMessage('The texts in the default language were not written: the product has no title in it');
+            }
+
+            $chapo = $product->getChapo();
+            $description = $product->getDescription();
+            $writeLocale = $this->languageWithATitle($product, $mapping, $options);
+            $product->setLocale($options->locale);
+        }
+
         $titleChanged = $title !== $storedTitle;
         $chapoChanged = $chapo !== $product->getChapo();
         $descriptionChanged = $description !== $product->getDescription();
 
-        if ($titleChanged || $chapoChanged || $descriptionChanged || $brandChanged || $categoryChanged) {
+        if (null === $writeLocale && ($brandChanged || $categoryChanged)) {
+            $warnings[] = new ReportMessage('The brand and the category were not written: the product has no title in any language');
+        }
+
+        if (null !== $writeLocale && ($titleChanged || $chapoChanged || $descriptionChanged || $brandChanged || $categoryChanged)) {
             $changed = true;
 
             if ($write) {
+                if ($writeLocale !== $options->locale) {
+                    $product->setLocale($writeLocale);
+                    $title = (string) $product->getTitle();
+                    $chapo = $product->getChapo();
+                    $description = $product->getDescription();
+                }
+
                 $this->products->update($product->getId(), new ProductUpdateDTO(
                     ref: $product->getRef(),
                     title: $title,
-                    locale: $options->locale,
+                    locale: $writeLocale,
                     defaultCategoryId: (int) $categoryId,
                     visible: (bool) $product->getVisible(),
                     virtual: (bool) $product->getVirtual(),
@@ -287,6 +313,8 @@ final readonly class RowProcessor
                     postscriptum: $product->getPostscriptum(),
                     brandId: $brandId,
                 ));
+
+                $product->setLocale($options->locale);
 
                 foreach (['title' => $titleChanged, 'chapo' => $chapoChanged, 'description' => $descriptionChanged, 'brand' => $brandChanged, 'category' => $categoryChanged] as $field => $wasWritten) {
                     !$wasWritten || $journal->wrote($field, null, \in_array($field, ['title', 'chapo', 'description'], true) ? $options->locale : null);
@@ -659,7 +687,7 @@ final readonly class RowProcessor
         $missing = [];
 
         if (!$productExists) {
-            if (null === $this->localized($row, $mapping, $options, CatalogField::Title, $options->locale)) {
+            if (null === $this->creationTitle($row, $mapping, $options)) {
                 $missing[] = CatalogField::Title->value;
             }
 
@@ -1023,6 +1051,50 @@ final readonly class RowProcessor
         }
 
         return $locales;
+    }
+
+    /**
+     * The language a brand or a category change is written in when the product has no title in the default language:
+     * the first language of the file in which it has a title, otherwise the first language it has a title in. Null when it has none.
+     */
+    private function languageWithATitle(Product $product, ImportMapping $mapping, ImportOptions $options): ?string
+    {
+        foreach ($this->textLocales($mapping, $options, [CatalogField::Title]) as $locale) {
+            $product->setLocale($locale);
+
+            if ('' !== (string) $product->getTitle()) {
+                return $locale;
+            }
+        }
+
+        foreach (ProductI18nQuery::create()->filterById($product->getId())->orderByLocale()->find() as $translation) {
+            if ('' !== (string) $translation->getTitle()) {
+                $product->setLocale($translation->getLocale());
+
+                return $translation->getLocale();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The language and the text a product is created with: the title in the default language when the row has one,
+     * otherwise the title of the first other language the file maps and the row fills.
+     *
+     * @return array{string, string}|null
+     */
+    private function creationTitle(SourceRow $row, ImportMapping $mapping, ImportOptions $options): ?array
+    {
+        foreach ($this->textLocales($mapping, $options, [CatalogField::Title]) as $locale) {
+            $title = $this->localized($row, $mapping, $options, CatalogField::Title, $locale);
+
+            if (null !== $title) {
+                return [$locale, $title];
+            }
+        }
+
+        return null;
     }
 
     /**

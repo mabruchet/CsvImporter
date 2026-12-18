@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace CsvImporter\Job;
 
+use CsvImporter\Image\ImagePass;
 use CsvImporter\Import\ImportMode;
 use CsvImporter\Import\RowOutcome;
 use CsvImporter\Model\CsvImporterJob;
@@ -271,6 +272,44 @@ final readonly class ImportJobRepository
         $job->reload();
 
         return $left;
+    }
+
+    /**
+     * The images a simulation would load, or a real run loaded: they are not counted in the rows created or updated.
+     * Null when the job does not say: its summary line was written before the counter existed.
+     */
+    public function imagesToWrite(CsvImporterJob $job): ?int
+    {
+        $total = 0;
+
+        foreach (CsvImporterJobRowQuery::create()->filterByJobId($job->getId())->filterByOutcome('info')->filterByLineNumber(0)->select('Message')->find() as $json) {
+            try {
+                $message = ReportMessage::fromJson((string) $json);
+            } catch (\JsonException) {
+                continue;
+            }
+
+            if (!\in_array($message->key, ImagePass::SUMMARY_KEYS, true)) {
+                continue;
+            }
+
+            if (!isset($message->parameters[ImagePass::TO_WRITE])) {
+                return null;
+            }
+
+            $total += (int) $message->parameters[ImagePass::TO_WRITE];
+        }
+
+        return $total;
+    }
+
+    /**
+     * Whether the job writes, or wrote, something to the catalog: products created or updated, or images added.
+     * A job that does not say how many images it loaded is not said to write nothing.
+     */
+    public function writesAnything(CsvImporterJob $job): bool
+    {
+        return (int) $job->getCreatedRows() + (int) $job->getUpdatedRows() > 0 || 0 !== $this->imagesToWrite($job);
     }
 
     public function addLine(CsvImporterJob $job, int $lineNumber, string $outcome, ?string $reference, ?ReportMessage $message): void

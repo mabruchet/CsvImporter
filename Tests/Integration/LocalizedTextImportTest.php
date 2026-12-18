@@ -18,6 +18,7 @@ use CsvImporter\Mapping\CatalogField;
 use CsvImporter\Mapping\ColumnTarget;
 use CsvImporter\Mapping\ImportMapping;
 use Thelia\Model\FeatureProductQuery;
+use Thelia\Model\Map\ProductI18nTableMap;
 use Thelia\Model\ProductI18nQuery;
 use Thelia\Test\IntegrationTestCase;
 
@@ -140,13 +141,127 @@ final class LocalizedTextImportTest extends IntegrationTestCase
         self::assertStringContainsString('COULEUR', $warnings[0]->getMessage());
     }
 
-    public function testAProductToCreateNeedsATitleInTheDefaultLanguage(): void
+    public function testAProductToCreateNeedsATitleInAtLeastOneLanguage(): void
     {
-        $job = $this->importCsv($this->csv([self::HEADER, $this->row([1 => ''])]), mapping: $this->mapping());
+        $job = $this->importCsv($this->csv([self::HEADER, $this->row([1 => '', 2 => ''])]), mapping: $this->mapping());
 
         self::assertSame(1, $job->getFailedRows());
         self::assertNull($this->product('LT-1'));
         self::assertStringContainsString('title', $this->reportLines($job, 'failed')[0]->getMessage());
+    }
+
+    private function mappingWithoutTheDefaultLanguageTitle(): ImportMapping
+    {
+        return new ImportMapping([
+            'REF' => new ColumnTarget(CatalogField::Reference),
+            'TITLE_FR' => new ColumnTarget(CatalogField::Title, null, self::OTHER),
+            'LONG_FR' => new ColumnTarget(CatalogField::Description, null, self::OTHER),
+            'PRICE' => new ColumnTarget(CatalogField::Price),
+            'FAMILY' => new ColumnTarget(CatalogField::Category),
+        ]);
+    }
+
+    private function frenchOnly(array $overrides = []): array
+    {
+        return [['REF', 'TITLE_FR', 'LONG_FR', 'PRICE', 'FAMILY'], array_replace(['LT-1', 'Casque jet', '<p>Description française</p>', '10', 'Helmets'], $overrides)];
+    }
+
+    public function testAProductIsCreatedFromATitleThatIsOnlyGivenInAnotherLanguageThanTheDefaultOne(): void
+    {
+        $job = $this->importCsv($this->csv($this->frenchOnly()), mapping: $this->mappingWithoutTheDefaultLanguageTitle());
+
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertSame(0, $job->getFailedRows());
+        self::assertSame('Casque jet', $this->stored(self::OTHER)->findOne()->getTitle());
+        self::assertNull($this->stored($this->locale())->findOne(), 'the product is created in the language of its title, not in the default one');
+        self::assertSame('Description française', trim(strip_tags((string) $this->stored(self::OTHER)->findOne()->getDescription())));
+
+        $job = $this->importCsv($this->csv($this->frenchOnly()), mapping: $this->mappingWithoutTheDefaultLanguageTitle());
+
+        self::assertSame(1, $job->getUnchangedRows());
+        self::assertSame(0, $job->getFailedRows());
+    }
+
+    public function testATextWithoutALanguageNeverMakesATitleLessRowInTheDefaultLanguage(): void
+    {
+        $mapping = new ImportMapping([
+            'REF' => new ColumnTarget(CatalogField::Reference),
+            'TITLE_FR' => new ColumnTarget(CatalogField::Title, null, self::OTHER),
+            'SHORT' => new ColumnTarget(CatalogField::Chapo),
+            'PRICE' => new ColumnTarget(CatalogField::Price),
+            'FAMILY' => new ColumnTarget(CatalogField::Category),
+        ]);
+        $csv = $this->csv([['REF', 'TITLE_FR', 'SHORT', 'PRICE', 'FAMILY'], ['LT-1', 'Casque jet', '<p>Chapô</p>', '10', 'Helmets']]);
+
+        $job = $this->importCsv($csv, mapping: $mapping);
+
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertSame(0, $job->getFailedRows());
+        self::assertSame('Casque jet', $this->stored(self::OTHER)->findOne()->getTitle());
+        self::assertNull($this->stored($this->locale())->findOne(), 'no row of the default language holds an empty title');
+
+        $this->importCsv($this->csv([['REF', 'TITLE_FR', 'SHORT', 'PRICE', 'FAMILY'], ['LT-1', 'Casque jet', '<p>Autre chapô</p>', '10', 'Helmets']]), mapping: $mapping);
+
+        self::assertNull($this->stored($this->locale())->findOne(), 'an update does not write one either');
+    }
+
+    private function brandAndCategoryMapping(): ImportMapping
+    {
+        return new ImportMapping([
+            'REF' => new ColumnTarget(CatalogField::Reference),
+            'BRAND' => new ColumnTarget(CatalogField::Brand),
+            'FAMILY' => new ColumnTarget(CatalogField::Category),
+        ]);
+    }
+
+    public function testABrandAndACategoryAreWrittenForAProductWhoseOnlyTitleIsInAnotherLanguageThanTheOneOfTheFile(): void
+    {
+        $this->importCsv($this->csv($this->frenchOnly()), mapping: $this->mappingWithoutTheDefaultLanguageTitle());
+        $categoryBefore = $this->product('LT-1')->getDefaultCategoryId();
+
+        $job = $this->importCsv($this->csv([['REF', 'BRAND', 'FAMILY'], ['LT-1', 'Marque jet', 'Casques']]), mapping: $this->brandAndCategoryMapping());
+
+        self::assertSame(1, $job->getUpdatedRows());
+        self::assertSame(0, $job->getUnchangedRows());
+        self::assertSame([], $this->reportLines($job, 'warning'));
+        $product = $this->product('LT-1');
+        self::assertNotNull($product->getBrandId());
+        self::assertNotSame($categoryBefore, $product->getDefaultCategoryId());
+        self::assertSame('Casque jet', $this->stored(self::OTHER)->findOne()->getTitle());
+        self::assertNull($this->stored($this->locale())->findOne(), 'no title-less row of the default language is written');
+    }
+
+    public function testAProductWithoutATitleInAnyLanguageKeepsItsBrandAndItsCategoryAndSaysSo(): void
+    {
+        $this->importCsv($this->csv($this->frenchOnly()), mapping: $this->mappingWithoutTheDefaultLanguageTitle());
+        $this->stored(self::OTHER)->update(['Title' => '']);
+        ProductI18nTableMap::clearInstancePool();
+        $categoryBefore = $this->product('LT-1')->getDefaultCategoryId();
+
+        $job = $this->importCsv($this->csv([['REF', 'BRAND', 'FAMILY'], ['LT-1', 'Marque jet', 'Casques']]), mapping: $this->brandAndCategoryMapping());
+
+        self::assertSame(1, $job->getUnchangedRows());
+        self::assertCount(1, $this->reportLines($job, 'warning'));
+        self::assertNull($this->product('LT-1')->getBrandId());
+        self::assertSame($categoryBefore, $this->product('LT-1')->getDefaultCategoryId());
+        self::assertSame('', (string) $this->stored(self::OTHER)->findOne()->getTitle());
+    }
+
+    public function testASimulationAcceptsATitleThatIsOnlyGivenInAnotherLanguageThanTheDefaultOne(): void
+    {
+        $job = $this->importCsv($this->csv($this->frenchOnly()), dryRun: true, mapping: $this->mappingWithoutTheDefaultLanguageTitle());
+
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertSame(0, $job->getFailedRows());
+        self::assertNull($this->product('LT-1'));
+    }
+
+    public function testTheTitleInTheDefaultLanguageStaysTheOneOfTheCreationWhenTheFileGivesBothLanguages(): void
+    {
+        $this->importCsv($this->csv([self::HEADER, $this->row()]), mapping: $this->mapping());
+
+        self::assertSame('Jet helmet', $this->stored($this->locale())->findOne()->getTitle());
+        self::assertSame('Casque jet', $this->stored(self::OTHER)->findOne()->getTitle());
     }
 
     public function testASimulationAnnouncesTheTextsThatWouldChangeAndWritesNone(): void

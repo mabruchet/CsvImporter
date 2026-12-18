@@ -161,12 +161,18 @@
                 {% endfor %}
             </div>
 
+            {% if not job.dryRun and job.status == 'done' and not writes %}
+                <div class="alert alert-warning" data-testid="csv-importer-nothing-written">{{ 'No product was written (rows refused: %failed%, rows unchanged: %unchanged%).'|trans({'%failed%': job.failedRows, '%unchanged%': job.unchangedRows}, domain) }}</div>
+            {% endif %}
+
             {% if job.dryRun and job.status == 'done' %}
                 <div class="alert alert-info" data-testid="csv-importer-simulation-notice">{{ 'This was a simulation: nothing was written to the catalog.'|trans({}, domain) }}</div>
                 {% if profile_changed %}
                     <div class="alert alert-warning" data-testid="csv-importer-profile-changed">{{ 'The mapping changed since this simulation: simulate again before importing.'|trans({}, domain) }}</div>
                 {% elseif not file_available %}
                     <div class="alert alert-warning">{{ 'The file is no longer available: stage it again.'|trans({}, domain) }}</div>
+                {% elseif not writes %}
+                    <div class="alert alert-warning" data-testid="csv-importer-nothing-to-import">{{ 'This simulation creates and updates nothing (rows refused: %failed%, rows unchanged: %unchanged%). There is nothing to import.'|trans({'%failed%': job.failedRows, '%unchanged%': job.unchangedRows}, domain) }}</div>
                 {% elseif can_update %}
                     <form method="post" action="{{ path('csvimporter.run', {id: job.id}) }}" class="card mb-4" data-testid="csv-importer-run-form">
                         <input type="hidden" name="_token" value="{{ assignToken() }}">
