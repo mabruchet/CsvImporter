@@ -436,6 +436,10 @@ final readonly class ImportScreenController
             return 'This simulation was already imported: simulate again to import again';
         }
 
+        if (!$this->jobs->writesAnything($simulation)) {
+            return 'This simulation creates and updates nothing: there is nothing to import';
+        }
+
         return null;
     }
 
@@ -543,6 +547,7 @@ final readonly class ImportScreenController
             'pages' => $pages,
             'total_lines' => $total,
             'file_available' => $this->uploads->owns($job->getSourcePath()),
+            'writes' => $this->jobs->writesAnything($job),
             'profile_changed' => 1 === $job->getDryRun() && JobStatus::Done->value === $job->getStatus() && $this->profileChangedSince($job),
         ];
     }

@@ -16,6 +16,7 @@ namespace CsvImporter\Tests\Integration;
 
 use CsvImporter\Image\ImageFetcher;
 use CsvImporter\Image\ImageHttpClientFactory;
+use CsvImporter\Job\ImportJobRepository;
 use CsvImporter\Model\CsvImporterJobRowQuery;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -85,10 +86,11 @@ final class ImageImportTest extends IntegrationTestCase
             return new MockResponse($this->png(), ['http_code' => 200]);
         });
 
-        $this->importCsv($this->csv([self::HEADER, $this->row('IMG-1', 'https://cdn.example.com/photos/mug.png')]));
+        $first = $this->importCsv($this->csv([self::HEADER, $this->row('IMG-1', 'https://cdn.example.com/photos/mug.png')]));
 
         self::assertSame(1, $this->imageCount('IMG-1'));
         self::assertSame(['https://cdn.example.com/photos/mug.png'], $requests);
+        self::assertSame(1, (new ImportJobRepository())->imagesToWrite($first), 'the image loaded is counted');
 
         $second = $this->importCsv($this->csv([self::HEADER, $this->row('IMG-1', 'https://cdn.example.com/photos/mug.png')]));
 
@@ -165,6 +167,8 @@ final class ImageImportTest extends IntegrationTestCase
         self::assertNull($this->product('IMG-7'));
         self::assertCount(1, $this->imageLines($job));
         self::assertStringContainsString('"%remote":"1"', (string) CsvImporterJobRowQuery::create()->filterByJobId($job->getId())->filterByOutcome('info')->findOne()->getMessage());
+        self::assertSame(1, (new ImportJobRepository())->imagesToWrite($job), 'the remote address would be loaded, the file that is not there is refused');
+        self::assertTrue((new ImportJobRepository())->writesAnything($job->setCreatedRows(0)->setUpdatedRows(0)), 'an image to load is something to write');
     }
 
     public function testImagesOnlyLoadsTheImagesOfExistingProductsAndLeavesTheRestAlone(): void

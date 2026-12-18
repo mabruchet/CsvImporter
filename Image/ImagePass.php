@@ -29,6 +29,13 @@ final readonly class ImagePass
 {
     private const TOUCH_STEP = 25;
 
+    /** Parameter of the summary line: the images a simulation would load, the images a real run loaded. */
+    public const TO_WRITE = '%towrite';
+    public const SUMMARY_KEYS = [
+        'Images: %remote addresses would be downloaded, %refused refused',
+        'Images: %loaded added, %already already there, %refused refused',
+    ];
+
     public function __construct(
         private ImageSourceParser $parser,
         private ImageFetcher $fetcher,
@@ -47,7 +54,7 @@ final readonly class ImagePass
         }
 
         $left = $skipRefusedRows ? $this->refusedLines($job) : [];
-        $loaded = $already = $refused = $remote = $scanned = 0;
+        $loaded = $already = $refused = $remote = $scanned = $accepted = 0;
 
         foreach ($reader->rows() as $row) {
             if (0 === ++$scanned % self::TOUCH_STEP && !$this->jobs->touch($job)) {
@@ -89,6 +96,7 @@ final readonly class ImagePass
                 try {
                     if ($dryRun) {
                         $source->remote ? ++$remote : $this->fetcher->check($source, $imagesDirectory);
+                        ++$accepted;
 
                         continue;
                     }
@@ -106,8 +114,8 @@ final readonly class ImagePass
         }
 
         $summary = $dryRun
-            ? new ReportMessage('Images: %remote addresses would be downloaded, %refused refused', ['%remote' => (string) $remote, '%refused' => (string) $refused])
-            : new ReportMessage('Images: %loaded added, %already already there, %refused refused', ['%loaded' => (string) $loaded, '%already' => (string) $already, '%refused' => (string) $refused]);
+            ? new ReportMessage('Images: %remote addresses would be downloaded, %refused refused', ['%remote' => (string) $remote, '%refused' => (string) $refused, self::TO_WRITE => (string) $accepted])
+            : new ReportMessage('Images: %loaded added, %already already there, %refused refused', ['%loaded' => (string) $loaded, '%already' => (string) $already, '%refused' => (string) $refused, self::TO_WRITE => (string) $loaded]);
         $this->jobs->addLine($job, 0, 'info', null, $summary);
 
         return true;

@@ -18,7 +18,9 @@ use CsvImporter\Admin\ImageArchiveExtractor;
 use CsvImporter\Admin\JobStarter;
 use CsvImporter\Admin\UploadStore;
 use CsvImporter\CsvImporter;
+use CsvImporter\Image\ImagePass;
 use CsvImporter\Import\CatalogImportRunner;
+use CsvImporter\Job\ImportJobRepository;
 use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobQuery;
@@ -27,6 +29,7 @@ use CsvImporter\Model\CsvImporterProfileQuery;
 use CsvImporter\Model\Map\CsvImporterJobTableMap;
 use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
+use CsvImporter\Report\ReportMessage;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
@@ -322,6 +325,103 @@ final class ImportScreensTest extends WebIntegrationTestCase
         self::assertCount(0, $done->filter('[data-testid="csv-importer-run-form"]'));
     }
 
+    public function testASimulationThatCreatesAndUpdatesNothingOffersNoImportAndSaysWhy(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $simulation = $this->finishedSimulation();
+
+        $report = $this->get('/admin/csv-importer/job/'.$simulation->getId());
+        self::assertCount(1, $report->filter('[data-testid="csv-importer-run-form"]'));
+        self::assertCount(0, $report->filter('[data-testid="csv-importer-nothing-to-import"]'));
+
+        $simulation->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->setFailedRows(3)->save();
+
+        $report = $this->get('/admin/csv-importer/job/'.$simulation->getId());
+        self::assertCount(0, $report->filter('[data-testid="csv-importer-run-form"]'));
+        self::assertStringContainsString('rows refused: 3, rows unchanged: 1', $report->filter('[data-testid="csv-importer-nothing-to-import"]')->text());
+    }
+
+    public function testASimulationThatOnlyAddsImagesStillOffersTheImport(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $simulation = $this->finishedSimulation();
+        $simulation->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->save();
+        $summary = new ReportMessage('Images: %remote addresses would be downloaded, %refused refused', ['%remote' => '2', '%refused' => '0', ImagePass::TO_WRITE => '2']);
+        $this->getService(ImportJobRepository::class)->addLine($simulation, 0, 'info', null, $summary);
+
+        $report = $this->get('/admin/csv-importer/job/'.$simulation->getId());
+
+        self::assertCount(1, $report->filter('[data-testid="csv-importer-run-form"]'), 'the images are written by the import');
+        self::assertCount(0, $report->filter('[data-testid="csv-importer-nothing-to-import"]'));
+    }
+
+    public function testTheServerRefusesToRunASimulationThatWritesNothing(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $simulation = $this->finishedSimulation();
+        $simulation->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->save();
+        $jobs = CsvImporterJobQuery::create()->count();
+
+        $this->post('/admin/csv-importer/job/'.$simulation->getId().'/run', ['confirm' => '1', '_token' => $this->token()]);
+
+        self::assertSame($jobs, CsvImporterJobQuery::create()->count(), 'no import was created');
+        $this->client->followRedirect();
+        self::assertSelectorExists('[data-testid="bo-flash-error"]', 'the refusal is shown');
+        self::assertStringContainsString('nothing to import', $this->client->getCrawler()->filter('[data-testid="bo-flash-error"]')->text());
+    }
+
+    public function testAnEmptySimulationWhoseMappingChangedAsksToSimulateAgainBeforeSayingThereIsNothingToImport(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $simulation = $this->finishedSimulation();
+        $simulation->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->save();
+        $this->getPropelConnection()->exec('UPDATE csv_importer_job SET created_at = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE id = '.(int) $simulation->getId());
+        CsvImporterJobTableMap::clearInstancePool();
+
+        $this->post('/admin/csv-importer/job/'.$simulation->getId().'/run', ['confirm' => '1', '_token' => $this->token()]);
+
+        $this->client->followRedirect();
+        $message = $this->client->getCrawler()->filter('[data-testid="bo-flash-error"]')->text();
+        self::assertStringContainsString('simulate again', $message);
+        self::assertStringNotContainsString('nothing to import', $message);
+    }
+
+    public function testAJobThatDoesNotCountItsImagesIsNotSaidToHaveWrittenNothing(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $summary = new ReportMessage('Images: %loaded added, %already already there, %refused refused', ['%loaded' => '3', '%already' => '0', '%refused' => '0']);
+
+        $import = $this->finishedSimulation();
+        $import->setDryRun(0)->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->save();
+        $this->getService(ImportJobRepository::class)->addLine($import, 0, 'info', null, $summary);
+
+        $page = $this->get('/admin/csv-importer/job/'.$import->getId());
+        self::assertCount(0, $page->filter('[data-testid="csv-importer-nothing-written"]'), 'an import made before the counter existed is not said to have written nothing');
+
+        $simulation = $this->finishedSimulation();
+        $simulation->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(1)->save();
+        $this->getService(ImportJobRepository::class)->addLine($simulation, 0, 'info', null, new ReportMessage('Images: %remote addresses would be downloaded, %refused refused', ['%remote' => '2', '%refused' => '0']));
+
+        $page = $this->get('/admin/csv-importer/job/'.$simulation->getId());
+        self::assertCount(1, $page->filter('[data-testid="csv-importer-run-form"]'), 'the import is not blocked');
+        self::assertCount(0, $page->filter('[data-testid="csv-importer-nothing-to-import"]'));
+    }
+
+    public function testAnImportThatWroteNothingDoesNotPassForASuccess(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $import = $this->finishedSimulation();
+        $import->setDryRun(0)->save();
+
+        $page = $this->get('/admin/csv-importer/job/'.$import->getId());
+        self::assertCount(0, $page->filter('[data-testid="csv-importer-nothing-written"]'));
+
+        $import->setCreatedRows(0)->setUpdatedRows(0)->setUnchangedRows(0)->setFailedRows(20)->save();
+
+        $page = $this->get('/admin/csv-importer/job/'.$import->getId());
+        self::assertStringContainsString('No product was written (rows refused: 20', $page->filter('[data-testid="csv-importer-nothing-written"]')->text());
+    }
+
     public function testAnImportCannotStartFromAJobThatIsNotAFinishedSimulation(): void
     {
         $this->loginAs($this->factory->admin());
@@ -462,7 +562,7 @@ final class ImportScreensTest extends WebIntegrationTestCase
         $this->getPropelConnection()->exec('UPDATE csv_importer_job SET created_at = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE id = '.(int) $real->getId());
         CsvImporterJobTableMap::clearInstancePool();
 
-        $command = new \CsvImporter\Command\RunJobCommand(new \CsvImporter\Job\ImportJobRepository(), new \CsvImporter\Job\QueuedJobExecutor($this->getService(CatalogImportRunner::class), new \CsvImporter\Job\ImportJobRepository(), new ProfileRepository(), $this->uploadStore()));
+        $command = new \CsvImporter\Command\RunJobCommand(new ImportJobRepository(), new \CsvImporter\Job\QueuedJobExecutor($this->getService(CatalogImportRunner::class), new ImportJobRepository(), new ProfileRepository(), $this->uploadStore()));
         $command->setContainer(static::getContainer());
         $tester = new \Symfony\Component\Console\Tester\CommandTester($command);
         $tester->execute(['job' => (string) $real->getId()]);
@@ -590,7 +690,7 @@ final class ImportScreensTest extends WebIntegrationTestCase
         $this->loginAs($this->factory->admin());
         $simulation = $this->finishedSimulation();
         for ($i = 1; $i <= 1100; ++$i) {
-            $this->getService(\CsvImporter\Job\ImportJobRepository::class)->addLine($simulation, $i, 'created', 'R'.$i, null);
+            $this->getService(ImportJobRepository::class)->addLine($simulation, $i, 'created', 'R'.$i, null);
         }
 
         $this->get('/admin/csv-importer/job/'.$simulation->getId().'/report');
@@ -844,7 +944,7 @@ final class ImportScreensTest extends WebIntegrationTestCase
 
     private function runInTheBackground(CsvImporterJob $job): void
     {
-        $command = new \CsvImporter\Command\RunJobCommand(new \CsvImporter\Job\ImportJobRepository(), new \CsvImporter\Job\QueuedJobExecutor($this->getService(CatalogImportRunner::class), new \CsvImporter\Job\ImportJobRepository(), new ProfileRepository(), $this->uploadStore()));
+        $command = new \CsvImporter\Command\RunJobCommand(new ImportJobRepository(), new \CsvImporter\Job\QueuedJobExecutor($this->getService(CatalogImportRunner::class), new ImportJobRepository(), new ProfileRepository(), $this->uploadStore()));
         $command->setContainer(static::getContainer());
         (new \Symfony\Component\Console\Tester\CommandTester($command))->execute(['job' => (string) $job->getId()]);
     }
