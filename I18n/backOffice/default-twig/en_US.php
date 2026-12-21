@@ -36,6 +36,8 @@ return [
     'outcome.updated' => 'Updated',
     'outcome.unchanged' => 'Unchanged',
     'outcome.image' => 'Image',
+    'Preview, %target "%name": %from → %to' => 'Preview, %target "%name": %from → %to',
+    'Preview, %target: %from → %to' => 'Preview, %target: %from → %to',
     'outcome.info' => 'Information',
     'outcome.skipped' => 'Skipped',
     'outcome.failed' => 'Failed',

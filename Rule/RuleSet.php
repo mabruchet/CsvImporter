@@ -26,6 +26,11 @@ final readonly class RuleSet
     {
     }
 
+    public function isEmpty(): bool
+    {
+        return [] === $this->rules;
+    }
+
     /**
      * @param array<string, string> $cells
      */

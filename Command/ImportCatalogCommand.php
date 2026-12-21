@@ -204,18 +204,23 @@ final class ImportCatalogCommand extends ContainerAwareCommand
 
     private function printReport(CsvImporterJob $job, SymfonyStyle $style): void
     {
-        $query = CsvImporterJobRowQuery::create()
+        $base = static fn (): CsvImporterJobRowQuery => CsvImporterJobRowQuery::create()
             ->filterByJobId($job->getId())
             ->filterByOutcome([RowOutcome::Created->value, RowOutcome::Updated->value, RowOutcome::Unchanged->value], Criteria::NOT_IN)
             ->orderByLineNumber()
             ->orderById();
-        $total = $query->count();
+        // The previews of a simulation come after the lines that need attention: they never push an error out of the table.
+        $attention = $base()->filterByOutcome('info', Criteria::NOT_EQUAL);
+        $previews = $base()->filterByOutcome('info');
+        $total = $attention->count() + $previews->count();
 
         if (0 === $total) {
             return;
         }
 
-        $lines = $query->limit(self::REPORT_LINES_SHOWN)->find();
+        $lines = $attention->limit(self::REPORT_LINES_SHOWN)->find()->getData();
+        $room = self::REPORT_LINES_SHOWN - \count($lines);
+        $lines = [...$lines, ...($room > 0 ? $previews->limit($room)->find()->getData() : [])];
         $rows = [];
 
         foreach ($lines as $line) {

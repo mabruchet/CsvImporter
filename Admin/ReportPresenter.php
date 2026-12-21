@@ -68,7 +68,11 @@ final readonly class ReportPresenter
 
         foreach ($parameters as $key => $value) {
             $text = \is_scalar($value) ? (string) $value : '';
-            $strings[(string) $key] = '%kind' === $key ? $this->translator->trans('kind.'.$text, [], self::DOMAIN) : $text;
+            $strings[(string) $key] = match ($key) {
+                '%kind' => $this->translator->trans('kind.'.$text, [], self::DOMAIN),
+                '%target' => $this->translator->trans('field.'.$text, [], self::DOMAIN),
+                default => $text,
+            };
         }
 
         return $strings;

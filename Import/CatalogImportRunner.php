@@ -41,6 +41,11 @@ final readonly class CatalogImportRunner
 {
     private const PROGRESS_STEP = 25;
 
+    /** lines of a simulation whose values changed by a rule are shown, next to the values of the file */
+    public const PREVIEW_LINES = 10;
+
+    private const PREVIEW_LENGTH = 80;
+
     public function __construct(
         private ProfileRepository $profiles,
         private ImportJobRepository $jobs,
@@ -187,8 +192,11 @@ final readonly class CatalogImportRunner
         $seen = [];
         $kept = [];
         $processed = 0;
+        $previewable = $options->dryRun && !$rules->isEmpty();
+        $previewed = 0;
 
         foreach ($reader->rows() as $row) {
+            $source = $row;
             $row = $this->prepared($row, $rules, $options, $referenceHeader);
 
             if ($row instanceof RowResult) {
@@ -212,6 +220,11 @@ final readonly class CatalogImportRunner
             ++$processed;
             $counts[$result->outcome->value] = ($counts[$result->outcome->value] ?? 0) + 1;
             $this->report($job, $result);
+
+            if ($previewable && $previewed < self::PREVIEW_LINES && $row instanceof SourceRow) {
+                ++$previewed;
+                $this->preview($job, $mapping, $source, $row, $result);
+            }
 
             foreach ($result->kept as $reason => $count) {
                 $kept[$reason] = ($kept[$reason] ?? 0) + $count;
@@ -237,6 +250,31 @@ final readonly class CatalogImportRunner
         }
 
         return true;
+    }
+
+    /**
+     * What the import writes where a rule changed the value of the file: only for the first lines of a simulation,
+     * and only from the two rows already read, so a large file costs nothing more.
+     */
+    private function preview(CsvImporterJob $job, ImportMapping $mapping, SourceRow $source, SourceRow $prepared, RowResult $result): void
+    {
+        foreach ($mapping->headers() as $header) {
+            $target = $mapping->targetOf($header);
+            $from = trim($source->cells[$header] ?? '');
+            $to = trim($prepared->cells[$header] ?? '');
+
+            if (null === $target || CatalogField::Image === $target->field || $from === $to) {
+                continue;
+            }
+
+            $named = null !== $target->name && '' !== $target->name;
+            $this->jobs->addLine($job, $result->lineNumber, 'info', $result->reference, new ReportMessage($named ? 'Preview, %target "%name": %from → %to' : 'Preview, %target: %from → %to', [
+                '%target' => $target->field->value,
+                ...($named ? ['%name' => mb_substr((string) $target->name, 0, self::PREVIEW_LENGTH)] : []),
+                '%from' => '' === $from ? '-' : mb_substr($from, 0, self::PREVIEW_LENGTH),
+                '%to' => '' === $to ? '-' : mb_substr($to, 0, self::PREVIEW_LENGTH),
+            ]));
+        }
     }
 
     /**

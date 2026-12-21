@@ -127,6 +127,8 @@ Les types :
 
 Les règles sont contrôlées avant l'import : à la définition (types, clés, expressions régulières) et, aux écrans, sur les 20 premières lignes du fichier. Au lancement, un profil dont les règles ne se lisent pas refuse le job en entier.
 
+La simulation montre ce que les règles font aux valeurs : pour les 10 premières lignes non écartées par une règle, le rapport (filtre « Information ») porte une ligne par champ dont la valeur change, avec la valeur du fichier puis celle que l'import écrira, par exemple « Prix : 1 042,59 → 1 876,66 » ; `-` signifie une valeur vide ou une colonne absente du fichier (produite par une règle). Les valeurs sont celles des cellules après règles, tronquées à 80 caractères, sans écriture en base ni lecture supplémentaire du fichier. Un profil sans règle (dont tout profil 2.0) ne produit aucune de ces lignes : son rapport reste inchangé. Un import réel n'en produit pas non plus. Une caractéristique ou un attribut porte son nom (« Aperçu, Caractéristique « Matière » : … »). En ligne de commande, le tableau du rapport affiche ces lignes après celles qui demandent de l'attention : elles ne repoussent jamais une erreur hors des 50 lignes montrées.
+
 ## Format du profil v2
 
 Un profil est un JSON. L'exemple complet est `Resources/example/profile-v2.json`.
