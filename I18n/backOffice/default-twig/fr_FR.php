@@ -228,6 +228,8 @@ return [
     'Expected %expected cells, found %found' => '%expected cellules attendues, %found trouvées',
     'The line holds characters that are not valid in %encoding' => 'La ligne contient des caractères qui ne sont pas valides en %encoding',
     'outcome.image' => 'Image',
+    'Preview, %target "%name": %from → %to' => 'Aperçu, %target « %name » : %from → %to',
+    'Preview, %target: %from → %to' => 'Aperçu, %target : %from → %to',
     'outcome.info' => 'Information',
     'A job on this file is still running: wait for it to end' => "Un traitement de ce fichier est encore en cours : attendez qu'il se termine",
     'Only a job that does not move any more can be abandoned' => "Seul un traitement qui n'avance plus peut être abandonné",

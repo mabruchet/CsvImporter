@@ -16,6 +16,10 @@ namespace CsvImporter\Tests\Integration;
 
 use CsvImporter\Command\ImportCatalogCommand;
 use CsvImporter\Job\ImportJobRepository;
+use CsvImporter\Mapping\CatalogField;
+use CsvImporter\Mapping\ColumnTarget;
+use CsvImporter\Mapping\ImportMapping;
+use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -156,5 +160,30 @@ final class ImportCatalogCommandTest extends IntegrationTestCase
 
         self::assertStringNotContainsString("\033[41m", $tester->getDisplay());
         self::assertStringContainsString('<bg=red>x.csv', $tester->getDisplay());
+    }
+
+    public function testThePreviewOfASimulationNeverPushesAnErrorOutOfTheReportTable(): void
+    {
+        $name = $this->profileName();
+        $columns = ['REF' => CatalogField::Reference, 'PRICE' => CatalogField::Price, 'T1' => CatalogField::Title, 'T2' => CatalogField::Chapo, 'T3' => CatalogField::Description, 'T4' => CatalogField::MetaTitle, 'T5' => CatalogField::MetaDescription, 'FAMILY' => CatalogField::Category];
+        $rules = [['type' => 'coefficient', 'column' => 'PRICE', 'factor' => '2']];
+
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $column) {
+            $rules[] = ['type' => 'case', 'column' => $column];
+        }
+
+        (new ProfileRepository())->save(new ImportProfile(null, $name, null, null, ',', new ImportMapping(array_map(static fn (CatalogField $field): ColumnTarget => new ColumnTarget($field), $columns), null, $rules)));
+        $rows = [array_keys($columns)];
+
+        for ($i = 1; $i <= 10; ++$i) {
+            $rows[] = [\sprintf('PV-%02d', $i), '10,00', 'AA BB', 'AA BB', 'AA BB', 'AA BB', 'AA BB', 'Casques'];
+        }
+
+        $rows[] = ['PV-ERR', 'abc', 'AA BB', 'AA BB', 'AA BB', 'AA BB', 'AA BB', 'Casques'];
+        $tester = $this->tester();
+        $tester->execute(['file' => $this->file($rows), '--mapping' => $name, '--dry-run' => true]);
+
+        self::assertStringContainsString('PV-ERR', $tester->getDisplay(), 'the refused line stays in the table');
+        self::assertStringContainsString('failed', $tester->getDisplay());
     }
 }

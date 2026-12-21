@@ -139,6 +139,101 @@ final class RulesImportTest extends IntegrationTestCase
         self::assertSame('CA-200-S', $skipped[0]->getReference());
     }
 
+    public function testTheSimulationShowsThePriceTheRulesComputeNextToTheOneOfTheFile(): void
+    {
+        $job = $this->importCsv($this->file(), dryRun: true, decimalSeparator: ',', mapping: $this->example());
+
+        self::assertSame('done', $job->getStatus(), (string) $job->getError());
+        self::assertNull($this->product('CA-100'), 'a simulation writes nothing');
+
+        $previews = array_map(static fn ($line): array => [$line->getLineNumber(), $line->getReference(), json_decode((string) $line->getMessage(), true)], $this->reportLines($job, 'info'));
+        $prices = array_values(array_filter($previews, static fn (array $preview): bool => 'price' === ($preview[2]['parameters']['%target'] ?? null)));
+
+        self::assertCount(3, $prices, 'the filtered line has no preview');
+        self::assertSame('Preview, %target: %from → %to', $prices[2][2]['key']);
+        self::assertSame(['%target' => 'price', '%from' => '42,00', '%to' => '75,90'], $prices[2][2]['parameters']);
+        self::assertSame('CA-100-L', $prices[2][1]);
+        self::assertSame('72,90', $prices[0][2]['parameters']['%to']);
+    }
+
+    public function testThePreviewIsBoundedToTheFirstLinesOfTheFile(): void
+    {
+        $rows = [self::HEADER];
+
+        for ($i = 1; $i <= 14; ++$i) {
+            $rows[] = $this->line(\sprintf('CA-%03d-S', $i), '40,00', 'S');
+        }
+
+        $job = $this->importCsv($this->csv($rows), dryRun: true, decimalSeparator: ',', mapping: $this->example());
+
+        $previewed = array_unique(array_map(static fn ($line): int => $line->getLineNumber(), $this->reportLines($job, 'info')));
+
+        self::assertCount(\CsvImporter\Import\CatalogImportRunner::PREVIEW_LINES, $previewed);
+        self::assertSame(11, max($previewed));
+    }
+
+    public function testTheLinesAFilterLeavesOutDoNotUseUpThePreview(): void
+    {
+        $mapping = new ImportMapping(
+            [
+                'REF' => new ColumnTarget(CatalogField::Reference),
+                'PRICE' => new ColumnTarget(CatalogField::Price),
+                'FAMILY' => new ColumnTarget(CatalogField::Category),
+            ],
+            null,
+            [
+                ['type' => 'filter', 'column' => 'FAMILY', 'notIn' => ['PARTS'], 'reason' => 'Family not sold'],
+                ['type' => 'coefficient', 'column' => 'PRICE', 'factor' => '2'],
+            ],
+        );
+        $rows = [['REF', 'PRICE', 'FAMILY']];
+
+        for ($i = 1; $i <= 12; ++$i) {
+            $rows[] = [\sprintf('FL-%02d', $i), '10,00', $i <= 10 ? 'PARTS' : 'HELMETS'];
+        }
+
+        $job = $this->importCsv($this->csv($rows), dryRun: true, decimalSeparator: ',', mapping: $mapping);
+
+        self::assertSame(10, $job->getSkippedRows());
+        $previews = $this->reportLines($job, 'info');
+        self::assertCount(2, $previews, 'the two lines the filter keeps are shown');
+        self::assertSame('FL-11', $previews[0]->getReference());
+    }
+
+    public function testThePreviewOfAFeatureNamesTheFeature(): void
+    {
+        $mapping = new ImportMapping(
+            [
+                'REF' => new ColumnTarget(CatalogField::Reference),
+                'MATERIAL' => new ColumnTarget(CatalogField::Feature, 'Material'),
+                'FINISH' => new ColumnTarget(CatalogField::Feature, 'Finish'),
+            ],
+            null,
+            [['type' => 'case', 'column' => 'MATERIAL'], ['type' => 'case', 'column' => 'FINISH']],
+        );
+
+        $job = $this->importCsv($this->csv([['REF', 'MATERIAL', 'FINISH'], ['FT-1', 'COTTON', 'MATT']]), dryRun: true, mapping: $mapping);
+
+        $named = array_map(static fn ($line): array => json_decode((string) $line->getMessage(), true), $this->reportLines($job, 'info'));
+
+        self::assertCount(2, $named);
+        self::assertSame('Preview, %target "%name": %from → %to', $named[0]['key']);
+        self::assertSame(['Material', 'Finish'], array_map(static fn (array $message): string => $message['parameters']['%name'], $named));
+    }
+
+    public function testASimulationWithoutRuleAndARealImportShowNoPreview(): void
+    {
+        $mapping = new ImportMapping([
+            'REF' => new ColumnTarget(CatalogField::Reference),
+            'TITLE' => new ColumnTarget(CatalogField::Title),
+            'PRICE' => new ColumnTarget(CatalogField::Price),
+        ]);
+        $file = $this->csv([['REF', 'TITLE', 'PRICE'], ['PV-1', 'Plain', '5,00']]);
+
+        self::assertSame([], $this->reportLines($this->importCsv($file, dryRun: true, decimalSeparator: ',', mapping: $mapping), 'info'));
+        self::assertSame([], $this->reportLines($this->importCsv($this->file(), decimalSeparator: ',', mapping: $this->example()), 'info'));
+    }
+
     public function testAReimportWithANewPriceUpdatesOnlyTheCombinationItChanges(): void
     {
         $this->importCsv($this->file(), decimalSeparator: ',', mapping: $this->example());
