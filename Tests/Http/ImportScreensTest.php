@@ -21,6 +21,9 @@ use CsvImporter\CsvImporter;
 use CsvImporter\Image\ImagePass;
 use CsvImporter\Import\CatalogImportRunner;
 use CsvImporter\Job\ImportJobRepository;
+use CsvImporter\Mapping\CatalogField;
+use CsvImporter\Mapping\ColumnTarget;
+use CsvImporter\Mapping\Grouping;
 use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobQuery;
@@ -798,6 +801,63 @@ final class ImportScreensTest extends WebIntegrationTestCase
         $this->get('/admin/csv-importer/job/999999');
 
         self::assertResponseRedirects('/admin/csv-importer');
+    }
+
+    public function testAColumnTheFileDoesNotHaveIsDroppedAsAnnouncedAndTheSimulationRuns(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $profile = $this->profileWith(['Stock' => new ColumnTarget(CatalogField::Stock)]);
+        $draft = $this->stageWith($profile, $this->upload($this->products()));
+        $page = $this->get('/admin/csv-importer/job/'.$draft->getId());
+        self::assertStringContainsString('Stock', $page->filter('[data-testid="csv-importer-missing-columns"] strong')->text());
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingOf($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
+        $simulation = $this->latestJob();
+        $this->execute($simulation);
+
+        self::assertNull($this->profileOf($draft)->mapping->targetOf('Stock'));
+        self::assertSame('done', $simulation->getStatus());
+        self::assertSame(2, $simulation->getCreatedRows());
+    }
+
+    public function testAGroupingColumnTheFileDoesNotHaveIsSaidAndTheProfileIsLeftAsItIs(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $profile = $this->profileWith(['Parent' => new ColumnTarget(CatalogField::ProductReference)], new Grouping('Parent'));
+        $draft = $this->stageWith($profile, $this->upload($this->products()));
+        $before = CsvImporterProfileQuery::create()->findPk($profile->id)->getMapping();
+
+        $page = $this->get('/admin/csv-importer/job/'.$draft->getId());
+        self::assertStringContainsString('Parent', $page->filter('[data-testid="csv-importer-mapping-issues"]')->text());
+        self::assertCount(0, $page->filter('[data-testid="csv-importer-missing-columns"]'));
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingOf($draft) + ['mode' => 'create_or_update', 'intent' => 'save', '_token' => $this->token()]);
+
+        \CsvImporter\Model\Map\CsvImporterProfileTableMap::clearInstancePool();
+        self::assertSame($before, CsvImporterProfileQuery::create()->findPk($profile->id)->getMapping());
+    }
+
+    /**
+     * @param array<string, ColumnTarget> $more the columns besides the four of the default file
+     */
+    private function profileWith(array $more, ?Grouping $grouping = null, ?string $sheet = null): ImportProfile
+    {
+        $targets = [
+            'Référence' => new ColumnTarget(CatalogField::Reference),
+            'Titre' => new ColumnTarget(CatalogField::Title),
+            'Prix HT' => new ColumnTarget(CatalogField::Price),
+            'Catégorie' => new ColumnTarget(CatalogField::Category),
+        ];
+
+        return (new ProfileRepository())->save(new ImportProfile(null, 'screen-'.bin2hex(random_bytes(4)), null, null, null, new ImportMapping($targets + $more, $sheet, [], $grouping)));
+    }
+
+    private function stageWith(ImportProfile $profile, UploadedFile $file): CsvImporterJob
+    {
+        $this->get('/admin/csv-importer');
+        $this->post('/admin/csv-importer/upload', ['mode' => 'create_or_update', 'profile' => (string) $profile->id, '_token' => $this->token()], $file);
+
+        return $this->latestJob();
     }
 
     private function moduleAdmin(array $accesses): Admin

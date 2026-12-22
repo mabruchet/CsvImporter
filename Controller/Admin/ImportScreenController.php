@@ -223,7 +223,7 @@ final readonly class ImportScreenController
             return $this->back($request, 'csvimporter.job', $target, $unreadable->getMessage(), $unreadable->parameters);
         }
 
-        ['mapping' => $mapping, 'errors' => $errors] = $this->mappingReader->read($headers, $request->request->all('columns'), $profile->mapping);
+        ['mapping' => $mapping, 'errors' => $errors] = $this->mappingReader->read($headers, $request->request->all('columns'), $profile->mapping, $this->ruleValidator->producedColumns($profile->mapping));
         $issues = [
             ...$errors,
             ...$this->validator->validate($mapping, $mode),
@@ -499,11 +499,15 @@ final readonly class ImportScreenController
 
         $mode = ImportMode::tryFrom($job->getMode()) ?? ImportMode::CreateOrUpdate;
 
+        $produced = $this->ruleValidator->producedColumns($profile->mapping);
+        $groupingErrors = $this->mappingReader->groupingErrors($profile->mapping, $headers, $produced);
+
         return [
             'columns' => $columns,
             'fields' => MappingFormReader::offeredFields(),
-            'missing_columns' => array_values(array_diff($profile->mapping->headers(), $headers, $this->ruleValidator->producedColumns($profile->mapping))),
-            'mapping_issues' => array_map($this->presenter->text(...), [...$this->validator->validate($profile->mapping, $mode), ...$this->ruleValidator->validate($profile->mapping)]),
+            // Nothing is saved, so nothing is dropped, as long as the grouping cannot be read.
+            'missing_columns' => [] === $groupingErrors ? array_values(array_diff($profile->mapping->headers(), $headers, $produced)) : [],
+            'mapping_issues' => array_map($this->presenter->text(...), [...$groupingErrors, ...$this->validator->validate($profile->mapping, $mode), ...$this->ruleValidator->validate($profile->mapping)]),
         ];
     }
 

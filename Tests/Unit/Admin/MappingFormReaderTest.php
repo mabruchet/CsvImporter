@@ -16,6 +16,8 @@ namespace CsvImporter\Tests\Unit\Admin;
 
 use CsvImporter\Admin\MappingFormReader;
 use CsvImporter\Mapping\CatalogField;
+use CsvImporter\Mapping\ColumnTarget;
+use CsvImporter\Mapping\Grouping;
 use CsvImporter\Mapping\ImportMapping;
 use PHPUnit\Framework\TestCase;
 
@@ -42,7 +44,7 @@ final class MappingFormReaderTest extends TestCase
         $current = $this->example();
         $headers = array_values(array_filter($current->headers(), static fn (string $header): bool => 'REF_PARENT' !== $header));
 
-        $read = (new MappingFormReader())->read($headers, $this->postedFrom($current, $headers), $current);
+        $read = (new MappingFormReader())->read($headers, $this->postedFrom($current, $headers), $current, ['REF_PARENT']);
 
         self::assertSame([], $read['errors']);
         self::assertEquals($current->rules, $read['mapping']->rules);
@@ -57,6 +59,32 @@ final class MappingFormReaderTest extends TestCase
         self::assertSame(CatalogField::Attribute, $read['mapping']->targetOf('TAILLE')?->field);
         self::assertSame('Taille', $read['mapping']->targetOf('TAILLE')->name);
         self::assertSame(CatalogField::ProductReference, $read['mapping']->targetOf('REF_PARENT')?->field);
+    }
+
+    public function testAColumnTheFileDoesNotHaveIsDroppedUnlessARuleProducesIt(): void
+    {
+        $current = new ImportMapping([
+            'REF' => new ColumnTarget(CatalogField::Reference),
+            'STOCK' => new ColumnTarget(CatalogField::Stock),
+            'MARQUE' => new ColumnTarget(CatalogField::Brand),
+        ]);
+
+        $read = (new MappingFormReader())->read(['REF'], [['field' => 'reference']], $current, ['MARQUE']);
+
+        self::assertSame([], $read['errors']);
+        self::assertSame(['REF', 'MARQUE'], $read['mapping']->headers());
+    }
+
+    public function testAGroupingColumnTheFileDoesNotHaveIsReported(): void
+    {
+        $byParent = new ImportMapping([], null, [], new Grouping('PARENT'));
+        $byKeys = new ImportMapping([], null, [], new Grouping(null, ['MODELE', 'COULEUR']));
+        $reader = new MappingFormReader();
+
+        self::assertSame([['%column' => 'PARENT']], array_column($reader->read(['REF'], [], $byParent)['errors'], 'parameters'));
+        self::assertSame([['%column' => 'COULEUR']], array_column($reader->read(['MODELE'], [], $byKeys)['errors'], 'parameters'));
+        self::assertSame([], $reader->read(['REF'], [], $byParent, ['PARENT'])['errors']);
+        self::assertSame([], $reader->read(['REF', 'PARENT'], [], $byParent)['errors']);
     }
 
     public function testAColumnWhoseFieldChangesLosesItsLanguage(): void
