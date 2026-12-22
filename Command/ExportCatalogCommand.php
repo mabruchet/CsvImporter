@@ -58,7 +58,7 @@ final class ExportCatalogCommand extends ContainerAwareCommand
         $style->success(\sprintf('%d products exported.', $result['exported']));
 
         if ($result['withCombinations'] > 0) {
-            $style->warning(\sprintf('%d products with combinations were left out: this version imports simple products only.', $result['withCombinations']));
+            $style->warning(\sprintf('%d products with combinations were left out: the export covers simple products only.', $result['withCombinations']));
         }
 
         return self::SUCCESS;
