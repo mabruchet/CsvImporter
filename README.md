@@ -194,7 +194,7 @@ Chargées après le produit, dans un second passage : l'échec d'un télécharge
 
 Un fichier d'exemple est livré dans `Resources/example/catalog-example.csv` (10 lignes, dont une au prix illisible pour montrer le rapport).
 
-Un module déposé après l'installation de la boutique n'a pas ses tables après `module:activate` : lancer `php bin/console module:schema:apply CsvImporter`, puis vider le cache.
+La première activation du module crée ses tables. Une activation suivante les garde telles quelles.
 
 ## Écrans du back-office
 

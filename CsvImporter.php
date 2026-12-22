@@ -66,7 +66,23 @@ class CsvImporter extends BaseModule
     public function postActivation(?ConnectionInterface $con = null): void
     {
         (new StaleHookPurger())->purge(self::getModuleId());
-        $this->upgradeSchema($con ?? Propel::getConnection());
+
+        $connection = $con ?? Propel::getConnection();
+        $this->installSchema($connection);
+        $this->upgradeSchema($connection);
+    }
+
+    /**
+     * TheliaMain.sql drops the tables before it creates them: it is played only on a shop that has none.
+     */
+    private function installSchema(ConnectionInterface $connection): void
+    {
+        $statement = $connection->prepare('SELECT COUNT(*) FROM `information_schema`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` IN (\'csv_importer_profile\', \'csv_importer_job\', \'csv_importer_job_row\')');
+        $statement->execute();
+
+        if (0 === (int) $statement->fetchColumn()) {
+            (new Database($connection))->insertSql(null, [__DIR__.'/Config/TheliaMain.sql']);
+        }
     }
 
     /**
