@@ -35,6 +35,16 @@ final class ReaderFactoryTest extends TestCase
         self::assertSame(['ref'], $reader->headers());
     }
 
+    public function testAWorkbookIsRefusedInPlainWordsWhenTheSpreadsheetLibraryIsNotInstalled(): void
+    {
+        $path = $this->workbook(['Stock' => [['ref'], ['A1']]]);
+
+        $this->expectException(UnreadableFileException::class);
+        $this->expectExceptionMessage('composer require openspout/openspout');
+
+        (new ReaderFactory('CsvImporter\\Tests\\AbsentLibrary'))->open($path, null, null, null);
+    }
+
     public function testTheFactoryRefusesAWorkbookWhoseFormulaHasNoResult(): void
     {
         $path = $this->workbook(['Stock' => [['prix', 'net'], [40, '=A2*1.8']]]);

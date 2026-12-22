@@ -22,7 +22,7 @@ La 2.1.0 ajoute les classeurs xlsx, les déclinaisons, les textes par langue, le
 - `Import\ImportOptions` gagne trois arguments facultatifs en fin de liste : `jobId`, `profileId` et `guessWhenSeparatorRefuses`.
 - `Mapping\ColumnTarget` gagne un troisième argument facultatif, `locale`. `Mapping\ImportMapping` gagne quatre arguments facultatifs : `sheet`, `rules`, `grouping`, `defaultCombination`. Les appels de la 2.0 restent valables.
 - `Reader\CsvFileReader` implémente la nouvelle interface `Reader\TabularReader`, que partage le lecteur de classeurs. Pour ouvrir un fichier sans se soucier de son type, passer par `Reader\ReaderFactory::open()`.
-- Le module dépend désormais de `openspout/openspout` ; `composer update` le récupère.
+- Le module dépend désormais de `openspout/openspout` ; `composer update` le récupère. Un module mis à jour en remplaçant ses fichiers, sans Composer, ne l’a pas : lancer `composer require openspout/openspout:^4.33` à la racine de la boutique. Sans elle, les fichiers CSV s’importent et un classeur est refusé avec ce message.
 
 ## Options
 

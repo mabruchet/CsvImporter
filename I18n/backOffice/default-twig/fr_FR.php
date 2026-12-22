@@ -264,4 +264,5 @@ return [
     'The line gives no value for the combination, and the product already has combinations' => 'La ligne ne donne aucune valeur de combinaison alors que le produit a déjà des déclinaisons',
     'The grouping of the profile reads the column "%column", which the file does not have: add it to the file or use another profile' => 'Le regroupement du profil lit la colonne "%column", absente du fichier : ajoutez-la au fichier ou utilisez un autre profil',
     'Combination: %name%' => 'Déclinaison : %name%',
+    'Excel workbooks need the openspout library, which is not installed: run "composer require openspout/openspout", then try again' => 'Les classeurs Excel demandent la bibliothèque openspout, qui n\'est pas installée : lancez "composer require openspout/openspout", puis recommencez',
 ];
