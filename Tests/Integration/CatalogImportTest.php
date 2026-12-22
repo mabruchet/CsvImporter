@@ -28,6 +28,7 @@ use Thelia\Model\CategoryQuery;
 use Thelia\Model\FeatureI18nQuery;
 use Thelia\Model\FeatureProductQuery;
 use Thelia\Model\FeatureTemplateQuery;
+use Thelia\Model\ProductCategoryQuery;
 use Thelia\Model\ProductSaleElementsQuery;
 use Thelia\Model\RewritingUrlQuery;
 use Thelia\Model\TemplateQuery;
@@ -219,6 +220,18 @@ final class CatalogImportTest extends IntegrationTestCase
 
         $again = $this->importCsv($this->csv([['Référence', 'C:Couleur'], ['CSVIT-1', 'Bleu']]), ImportMode::UpdateOnly);
         self::assertSame(1, $again->getUnchangedRows());
+    }
+
+    public function testAProductFollowsTheCategoryOfTheFile(): void
+    {
+        $this->importCsv($this->csv([['Référence', 'Désignation', 'Prix HT', 'Famille'], ['CSVIT-1', 'Chaise', '10', 'Maison CSV > Cuisine CSV']]));
+
+        $job = $this->importCsv($this->csv([['Référence', 'Famille'], ['CSVIT-1', 'Maison CSV > Salon CSV']]), ImportMode::UpdateOnly);
+
+        self::assertSame(1, $job->getUpdatedRows());
+        $categories = ProductCategoryQuery::create()->filterByProductId($this->product('CSVIT-1')->getId())->find();
+        self::assertCount(1, $categories, 'The product has left its former category.');
+        self::assertSame(CategoryQuery::create()->useCategoryI18nQuery()->filterByTitle('Salon CSV')->endUse()->findOne()->getId(), $categories[0]->getCategoryId());
     }
 
     public function testAnEmptyCellDoesNotEraseTheField(): void
