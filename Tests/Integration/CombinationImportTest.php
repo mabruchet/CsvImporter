@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace CsvImporter\Tests\Integration;
 
+use CsvImporter\Command\ExportCatalogCommand;
+use CsvImporter\Export\CatalogExporter;
 use CsvImporter\Import\ImportMode;
 use CsvImporter\Lookup\CatalogLookup;
 use CsvImporter\Mapping\CatalogField;
@@ -23,6 +25,7 @@ use CsvImporter\Mapping\Grouping;
 use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Report\Refusal;
 use Propel\Runtime\ActiveQuery\Criteria;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Thelia\Domain\Catalog\Brand\BrandFacade;
@@ -273,6 +276,22 @@ final class CombinationImportTest extends IntegrationTestCase
         }
 
         self::assertSame($values, AttributeAvI18nQuery::create()->count());
+    }
+
+    public function testTheExportSaysWhichProductsItLeavesOutWithoutSayingTheImportCannotReadThem(): void
+    {
+        $this->importCsv($this->file(), decimalSeparator: ',', mapping: $this->mapping());
+        $path = sys_get_temp_dir().'/csv-importer-export-'.bin2hex(random_bytes(6)).'.csv';
+        $this->temporaryFiles[] = $path;
+        $command = new ExportCatalogCommand(new CatalogExporter());
+        $command->setContainer(static::getContainer());
+        $tester = new CommandTester($command);
+
+        $tester->execute(['file' => $path]);
+        $display = preg_replace('/\s+/', ' ', $tester->getDisplay());
+
+        self::assertStringContainsString('the export covers simple products only', (string) $display);
+        self::assertStringNotContainsString('imports simple products only', (string) $display);
     }
 
     public function testANewReferenceWithTheValuesOfAnExistingCombinationIsRefused(): void
