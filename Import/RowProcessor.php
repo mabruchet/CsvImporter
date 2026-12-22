@@ -719,7 +719,7 @@ final readonly class RowProcessor
         $touchesTheSaleElement = null !== $numbers['price'] || null !== $numbers['promoPrice'] || null !== $numbers['weight'] || null !== $numbers['stock'] || null !== $this->text($row, $mapping, CatalogField::Ean);
 
         if ($touchesTheSaleElement && ProductSaleElementsQuery::create()->filterByProductId($located->product->getId())->count() > 1) {
-            throw new Refusal(new ReportMessage('The product has combinations, which this version does not update yet'));
+            throw new Refusal(new ReportMessage('The product has combinations: give the reference of each one in the file'));
         }
     }
 

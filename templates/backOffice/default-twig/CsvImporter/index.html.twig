@@ -28,7 +28,7 @@
                         <div class="mb-3">
                             <label for="csv-importer-file" class="form-label">{{ 'File (CSV, TSV, TXT or XLSX)'|trans({}, domain) }}</label>
                             <input type="file" class="form-control" id="csv-importer-file" name="file" accept=".csv,.tsv,.txt,.xlsx" required aria-describedby="csv-importer-file-help">
-                            <div id="csv-importer-file-help" class="form-text">{{ 'One product per line, the first line names the columns. %limit% MB at most. Nothing is written before you have read the simulation.'|trans({'%limit%': max_megabytes}, domain) }}</div>
+                            <div id="csv-importer-file-help" class="form-text">{{ 'One product or one combination per line, the first line names the columns. %limit% MB at most. Nothing is written before you have read the simulation.'|trans({'%limit%': max_megabytes}, domain) }}</div>
                         </div>
                         <div class="mb-3">
                             <label for="csv-importer-images" class="form-label">{{ 'Images archive (optional)'|trans({}, domain) }}</label>
