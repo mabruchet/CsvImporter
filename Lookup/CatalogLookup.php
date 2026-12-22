@@ -182,7 +182,7 @@ final class CatalogLookup
     /**
      * @param string|null $locale the language of the name, the one of the import when null
      */
-    public function attribute(string $name, ?string $locale = null): Resolved
+    public function attribute(string $name, ?string $locale = null, bool $deferred = false): Resolved
     {
         $locale ??= $this->locale;
 
@@ -201,13 +201,14 @@ final class CatalogLookup
 
                 return $event->getAttribute()->getId();
             },
+            $deferred,
         );
     }
 
     /**
      * @param string|null $locale the language of the value, the one of the import when null
      */
-    public function attributeValue(string $attributeName, Resolved $attribute, string $value, ?string $locale = null): Resolved
+    public function attributeValue(string $attributeName, Resolved $attribute, string $value, ?string $locale = null, bool $deferred = false): Resolved
     {
         $locale ??= $this->locale;
 
@@ -221,11 +222,13 @@ final class CatalogLookup
                 ->useAttributeAvI18nQuery()->filterByLocale($locale)->filterByTitle($value)->endUse()
                 ->findOne()?->getId(),
             function () use ($attribute, $value, $locale): int {
-                $event = (new AttributeAvCreateEvent())->setLocale($locale)->setTitle($value)->setAttributeId($attribute->id);
+                $event = (new AttributeAvCreateEvent())->setLocale($locale)->setTitle($value)->setAttributeId($this->materialize($attribute)->id);
                 $this->dispatcher->dispatch($event, TheliaEvents::ATTRIBUTE_AV_CREATE);
 
                 return $event->getAttributeAv()->getId();
             },
+            $deferred,
+            $attribute,
         );
     }
 

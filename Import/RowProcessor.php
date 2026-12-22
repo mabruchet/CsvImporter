@@ -161,6 +161,11 @@ final readonly class RowProcessor
             $this->assertCombinationCanBeAdded($product, $combination);
         }
 
+        // A sale element that exists keeps its combination: a value only its line names is never created.
+        if ($created) {
+            $combination = array_map(static fn (CombinationValue $value): CombinationValue => new CombinationValue($value->name, $lookup->materialize($value->attribute), $lookup->materialize($value->value), $value->title), $combination);
+        }
+
         if ($options->dryRun && $createsProduct) {
             $this->settle($lookup, $category, $brand, $template, $features);
 
@@ -355,7 +360,7 @@ final readonly class RowProcessor
 
         if ($write && null !== $templateId) {
             foreach ($combination as $value) {
-                $lookup->linkAttributeToTemplate($templateId, (int) $value->attribute->id);
+                null === $value->attribute->id || $lookup->linkAttributeToTemplate($templateId, $value->attribute->id);
             }
         }
 
@@ -944,8 +949,8 @@ final readonly class RowProcessor
                 continue;
             }
 
-            $attribute = $lookup->attribute($name, $locale);
-            $combination[] = new CombinationValue($name, $attribute, $lookup->attributeValue($name, $attribute, $title, $locale), $title);
+            $attribute = $lookup->attribute($name, $locale, true);
+            $combination[] = new CombinationValue($name, $attribute, $lookup->attributeValue($name, $attribute, $title, $locale, true), $title);
         }
 
         return $combination;

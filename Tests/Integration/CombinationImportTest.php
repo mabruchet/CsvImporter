@@ -259,6 +259,22 @@ final class CombinationImportTest extends IntegrationTestCase
         self::assertSame('81.9', $this->snapshot()['CA-100-L']['price']);
     }
 
+    public function testAValueNoSaleElementTakesIsNeitherCreatedNorAnnounced(): void
+    {
+        $this->importCsv($this->file(), decimalSeparator: ',', mapping: $this->mapping());
+        $values = AttributeAvI18nQuery::create()->count();
+        $csv = str_replace('CA-100-L;Casque Jet;L;', 'CA-100-L;Casque Jet;XXL;', $this->file());
+
+        foreach ([true, false] as $dryRun) {
+            $job = $this->importCsv($csv, dryRun: $dryRun, decimalSeparator: ',', mapping: $this->mapping());
+
+            self::assertCount(1, $this->reportLines($job, 'warning'));
+            self::assertSame([], $this->reportLines($job, 'creation'));
+        }
+
+        self::assertSame($values, AttributeAvI18nQuery::create()->count());
+    }
+
     public function testANewReferenceWithTheValuesOfAnExistingCombinationIsRefused(): void
     {
         $this->importCsv($this->file(), decimalSeparator: ',', mapping: $this->mapping());
