@@ -262,4 +262,5 @@ return [
     'The sale element "%reference" belongs to the product "%owner", not to "%parent"' => 'La déclinaison "%reference" appartient au produit "%owner", pas à "%parent"',
     'The product already has a sale element without combination, under the reference "%reference": a new combination would take it over' => 'Le produit a déjà une déclinaison sans combinaison, sous la référence "%reference" : une nouvelle combinaison la reprendrait',
     'The line gives no value for the combination, and the product already has combinations' => 'La ligne ne donne aucune valeur de combinaison alors que le produit a déjà des déclinaisons',
+    'The grouping of the profile reads the column "%column", which the file does not have: add it to the file or use another profile' => 'Le regroupement du profil lit la colonne "%column", absente du fichier : ajoutez-la au fichier ou utilisez un autre profil',
 ];

@@ -40,14 +40,15 @@ final readonly class MappingFormReader
     /**
      * The screen shows a field and a name per column. What it does not show, and the mapping
      * already holds, is kept: the language of a column whose field is unchanged, the columns of
-     * combinations, the columns the file does not have, the sheet, the rules, the grouping and
-     * the default combination.
+     * combinations, the sheet, the rules, the grouping and the default combination. A column the
+     * file does not have is dropped, unless a rule of the profile produces it.
      *
      * @param list<string> $headers
+     * @param list<string> $producedColumns the columns the rules create
      *
      * @return array{mapping: ImportMapping, errors: list<ReportMessage>}
      */
-    public function read(array $headers, mixed $posted, ?ImportMapping $current = null): array
+    public function read(array $headers, mixed $posted, ?ImportMapping $current = null, array $producedColumns = []): array
     {
         $columns = \is_array($posted) ? $posted : [];
         $targets = [];
@@ -100,14 +101,39 @@ final readonly class MappingFormReader
         }
 
         foreach ($current->targets as $header => $target) {
-            if (!\in_array((string) $header, $headers, true)) {
+            if (!\in_array((string) $header, $headers, true) && \in_array((string) $header, $producedColumns, true)) {
                 $targets[(string) $header] = $target;
             }
         }
 
         return [
             'mapping' => new ImportMapping($targets, $current->sheet, $current->rules, $current->grouping, $current->defaultCombination),
-            'errors' => $errors,
+            'errors' => [...$errors, ...$this->groupingErrors($current, $headers, $producedColumns)],
         ];
+    }
+
+    /**
+     * A grouping reads its columns whether they are mapped or not: without one of them the lines
+     * would be gathered into other products, so the file is refused rather than the grouping changed.
+     *
+     * @param list<string> $headers
+     * @param list<string> $producedColumns
+     *
+     * @return list<ReportMessage>
+     */
+    public function groupingErrors(ImportMapping $mapping, array $headers, array $producedColumns = []): array
+    {
+        $grouping = $mapping->grouping;
+
+        if (null === $grouping) {
+            return [];
+        }
+
+        $read = null === $grouping->parentColumn ? $grouping->keyColumns : [$grouping->parentColumn];
+
+        return array_values(array_map(
+            static fn (string $column): ReportMessage => new ReportMessage('The grouping of the profile reads the column "%column", which the file does not have: add it to the file or use another profile', ['%column' => $column]),
+            array_diff($read, $headers, $producedColumns),
+        ));
     }
 }

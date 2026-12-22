@@ -50,4 +50,5 @@ return [
     'kind.feature value' => 'feature value',
     'kind.attribute' => 'attribute',
     'kind.attribute value' => 'attribute value',
+    'The grouping of the profile reads the column "%column", which the file does not have: add it to the file or use another profile' => 'The grouping of the profile reads the column "%column", which the file does not have: add it to the file or use another profile',
 ];
