@@ -158,7 +158,7 @@ Un profil est un JSON. L'exemple complet est `Resources/example/profile-v2.json`
 
 Un profil de la 2.0, c'est-à-dire un JSON sans clé `version` (`{"<en-tête>": {"field": "...", "name": "..."}}`), se relit tel quel, sans migration : il n'a ni feuille, ni règles, ni regroupement. Dès qu'il est enregistré de nouveau, il s'écrit en version 2.
 
-Un profil se crée depuis le code avec `Mapping\ImportMapping::fromJson()` et `Profile\ProfileRepository::save()`. Les écrans de correspondance conservent la feuille, les règles, le regroupement et la déclinaison par défaut d'un profil qu'ils modifient, mais ne les éditent pas.
+Un profil se crée depuis le code avec `Mapping\ImportMapping::fromJson()` et `Profile\ProfileRepository::save()`. Les écrans de correspondance conservent la feuille, les règles, le regroupement et la déclinaison par défaut d'un profil qu'ils modifient, mais ne les éditent pas. Une colonne de déclinaison s’y affiche « Déclinaison : <nom de l’attribut> » : elle reste telle quelle tant qu’on ne choisit pas « Ignorée ». Les écrans ne proposent pas d’ajouter une déclinaison à une colonne.
 
 ## Événements pour les modules tiers
 

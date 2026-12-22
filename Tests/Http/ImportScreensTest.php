@@ -860,6 +860,27 @@ final class ImportScreensTest extends WebIntegrationTestCase
         self::assertCount(4, $page->filter('[data-testid="csv-importer-mapping-row"]'));
     }
 
+    public function testACombinationColumnIsShownForWhatItIsAndIgnoredOnlyWhenChosen(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $profile = $this->profileWith(['Taille' => new ColumnTarget(CatalogField::Attribute, 'Taille <1>')]);
+        $draft = $this->stageWith($profile, $this->upload("Référence;Titre;Prix HT;Catégorie;Taille\nSCR-1;Mug;12,50;Cuisine SCR;M\n"));
+        $page = $this->get('/admin/csv-importer/job/'.$draft->getId());
+        $selected = $page->filter('select[name="columns[4][field]"] option[selected]');
+        self::assertSame('attribute', $selected->attr('value'));
+        self::assertSame('Combination: Taille <1>', trim($selected->text()));
+        self::assertCount(0, $page->filter('select[name="columns[0][field]"] option[value="attribute"]'));
+
+        $posted = $this->mappingOf($draft);
+        $posted['columns'][4] = ['field' => $selected->attr('value'), 'name' => (string) $page->filter('input[name="columns[4][name]"]')->attr('value')];
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $posted + ['mode' => 'create_or_update', 'intent' => 'save', '_token' => $this->token()]);
+        self::assertEquals(new ColumnTarget(CatalogField::Attribute, 'Taille <1>'), $this->profileOf($draft)->mapping->targetOf('Taille'));
+
+        $posted['columns'][4]['field'] = '';
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $posted + ['mode' => 'create_or_update', 'intent' => 'save', '_token' => $this->token()]);
+        self::assertNull($this->profileOf($draft)->mapping->targetOf('Taille'));
+    }
+
     /**
      * @param array<string, ColumnTarget> $more the columns besides the four of the default file
      */
