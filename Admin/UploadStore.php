@@ -39,11 +39,13 @@ final readonly class UploadStore
     }
 
     /**
+     * @param string|null $sheet the sheet of a workbook the headers are read from, the first one when null
+     *
      * @return array{path: string, name: string, headers: list<string>}
      *
      * @throws UploadRefused
      */
-    public function store(?UploadedFile $file): array
+    public function store(?UploadedFile $file, ?string $sheet = null): array
     {
         if (null === $file) {
             throw new UploadRefused('Choose a CSV or Excel file');
@@ -61,7 +63,7 @@ final readonly class UploadStore
             throw new UploadRefused('The file must be a .csv, .tsv, .txt or .xlsx file');
         }
 
-        return $this->stage($file->getPathname(), strtolower($file->getClientOriginalExtension()), $file->getClientOriginalName());
+        return $this->stage($file->getPathname(), strtolower($file->getClientOriginalExtension()), $file->getClientOriginalName(), $sheet);
     }
 
     /**
@@ -96,7 +98,7 @@ final readonly class UploadStore
     /**
      * @return array{path: string, name: string, headers: list<string>}
      */
-    private function stage(string $sourcePath, string $clientExtension, string $clientName): array
+    private function stage(string $sourcePath, string $clientExtension, string $clientName, ?string $sheet = null): array
     {
         $extension = 'xlsx' === $clientExtension ? 'xlsx' : 'csv';
         $path = $this->directory().'/'.bin2hex(random_bytes(16)).'.'.$extension;
@@ -108,7 +110,7 @@ final readonly class UploadStore
         chmod($path, 0o600);
 
         try {
-            $headers = (new ReaderFactory())->open($path, null, null, null)->headers();
+            $headers = (new ReaderFactory())->open($path, null, null, $sheet)->headers();
         } catch (UnreadableFileException $unreadable) {
             @unlink($path);
 

@@ -837,6 +837,29 @@ final class ImportScreensTest extends WebIntegrationTestCase
         self::assertSame($before, CsvImporterProfileQuery::create()->findPk($profile->id)->getMapping());
     }
 
+    public function testTheSheetTheProfileNamesGivesTheHeadersOfAnUploadedWorkbook(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $profile = $this->profileWith([], null, 'Tarif');
+        $path = sys_get_temp_dir().'/csv-importer-screen-'.bin2hex(random_bytes(6));
+        $this->temporaryFiles[] = $path;
+        $writer = new \OpenSpout\Writer\XLSX\Writer();
+        $writer->openToFile($path);
+        $writer->getCurrentSheet()->setName('Notice');
+        $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues(['Tarif 2027', 'Tarif 2027']));
+        $writer->addNewSheetAndMakeItCurrent()->setName('Tarif');
+        $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues(['Référence', 'Titre', 'Prix HT', 'Catégorie']));
+        $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues(['SCR-1', 'Mug', 12.5, 'Cuisine SCR']));
+        $writer->close();
+
+        $this->get('/admin/csv-importer');
+        $this->post('/admin/csv-importer/upload', ['mode' => 'create_or_update', 'profile' => (string) $profile->id, '_token' => $this->token()], new UploadedFile($path, 'tarif.xlsx', null, null, true));
+
+        self::assertSame(1, CsvImporterJobQuery::create()->filterByProfileId($profile->id)->count());
+        $page = $this->get('/admin/csv-importer/job/'.$this->latestJob()->getId());
+        self::assertCount(4, $page->filter('[data-testid="csv-importer-mapping-row"]'));
+    }
+
     /**
      * @param array<string, ColumnTarget> $more the columns besides the four of the default file
      */
