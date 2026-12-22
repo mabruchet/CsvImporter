@@ -119,7 +119,7 @@ final readonly class ImportScreenController
         }
 
         try {
-            $stored = $this->uploads->store($this->uploadedFile($request));
+            $stored = $this->uploads->store($this->uploadedFile($request), $this->sheetOfChosenProfile($request));
         } catch (UploadRefused $refused) {
             return $this->back($request, 'csvimporter.index', [], $refused->getMessage(), $refused->parameters);
         }
@@ -446,6 +446,13 @@ final readonly class ImportScreenController
     private function profileChangedSince(CsvImporterJob $simulation): bool
     {
         return $this->profiles->changedSince($simulation->getProfileId(), $simulation->getCreatedAt());
+    }
+
+    private function sheetOfChosenProfile(Request $request): ?string
+    {
+        $choice = (string) $request->request->get('profile', 'new');
+
+        return ctype_digit($choice) ? $this->profiles->find((int) $choice)?->mapping->sheet : null;
     }
 
     /**
