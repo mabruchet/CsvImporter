@@ -14,7 +14,7 @@
         <column name="delimiter" type="VARCHAR" size="8" />
         <column name="encoding" type="VARCHAR" size="20" />
         <column name="decimal_separator" type="VARCHAR" size="1" />
-        <column name="mapping" required="true" type="LONGVARCHAR" />
+        <column name="mapping" required="true" type="LONGVARCHAR" sqlType="MEDIUMTEXT" />
         <unique name="csv_importer_profile_name_unique">
             <unique-column name="name" />
         </unique>

@@ -16,7 +16,7 @@ CREATE TABLE `csv_importer_profile`
     `delimiter` VARCHAR(8),
     `encoding` VARCHAR(20),
     `decimal_separator` VARCHAR(1),
-    `mapping` TEXT NOT NULL,
+    `mapping` MEDIUMTEXT NOT NULL,
     `created_at` TIMESTAMP NULL,
     `updated_at` TIMESTAMP NULL,
     PRIMARY KEY (`id`),

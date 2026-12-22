@@ -24,6 +24,8 @@ La 2.1.0 ajoute les classeurs xlsx, les déclinaisons, les textes par langue, le
 - `Reader\CsvFileReader` implémente la nouvelle interface `Reader\TabularReader`, que partage le lecteur de classeurs. Pour ouvrir un fichier sans se soucier de son type, passer par `Reader\ReaderFactory::open()`.
 - Le module dépend désormais de `openspout/openspout` ; `composer update` le récupère. Un module mis à jour en remplaçant ses fichiers, sans Composer, ne l’a pas : lancer `composer require openspout/openspout:^4.33` à la racine de la boutique. Sans elle, les fichiers CSV s’importent et un classeur est refusé avec ce message.
 
+La 2.1.1 passe la correspondance d'un profil (`csv_importer_profile.mapping`) en `MEDIUMTEXT` : un profil de plus de 64 Ko s'enregistre. `php Thelia module:refresh` applique le script de `Config/update/` ; s'il échoue, désactiver puis réactiver le module le rejoue.
+
 ## Options
 
 - `--save-mapping=<nom>` : devine l'association colonne → champ d'après l'en-tête du fichier, l'affiche et la garde sous un nouveau profil.
