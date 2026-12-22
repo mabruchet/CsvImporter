@@ -104,6 +104,13 @@ final class MappingFormReaderTest extends TestCase
         self::assertNull($read['mapping']->targetOf('MODELE'));
     }
 
+    public function testACombinationColumnIgnoredOnTheScreenIsDropped(): void
+    {
+        $read = (new MappingFormReader())->read(['TAILLE'], [['field' => '', 'name' => 'Taille']], $this->example(), ['REF_PARENT']);
+
+        self::assertNull($read['mapping']->targetOf('TAILLE'));
+    }
+
     public function testWithoutACurrentMappingTheResultIsAPlainMapping(): void
     {
         $read = (new MappingFormReader())->read(['Réf', 'Prix'], [['field' => 'reference'], ['field' => 'price']]);

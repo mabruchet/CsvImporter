@@ -74,13 +74,16 @@
                                                 <td>
                                                     <select class="form-select form-select-sm" name="columns[{{ column.index }}][field]" aria-label="{{ 'Holds'|trans({}, domain) }} : {{ column.header }}">
                                                         <option value="">{{ 'Ignored'|trans({}, domain) }}</option>
+                                                        {% if column.field == 'attribute' %}
+                                                            <option value="attribute" selected>{{ 'Combination: %name%'|trans({'%name%': column.name}, domain) }}</option>
+                                                        {% endif %}
                                                         {% for field in fields %}
                                                             <option value="{{ field.value }}"{{ column.field == field.value ? ' selected' : '' }}>{{ ('field.' ~ field.value)|trans({}, domain) }}</option>
                                                         {% endfor %}
                                                     </select>
                                                 </td>
                                                 <td>
-                                                    <input type="text" class="form-control form-control-sm" name="columns[{{ column.index }}][name]" value="{{ column.name }}" maxlength="255" aria-label="{{ 'Name of the feature'|trans({}, domain) }} : {{ column.header }}">
+                                                    <input type="text" class="form-control form-control-sm" name="columns[{{ column.index }}][name]" value="{{ column.field == 'attribute' ? '' : column.name }}" maxlength="255" aria-label="{{ 'Name of the feature'|trans({}, domain) }} : {{ column.header }}">
                                                 </td>
                                             </tr>
                                         {% endfor %}

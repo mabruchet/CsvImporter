@@ -59,7 +59,7 @@ final readonly class MappingFormReader
             $value = \is_array($column) && \is_string($column['field'] ?? null) ? $column['field'] : self::IGNORED;
             $kept = $current?->targetOf($header);
 
-            if (CatalogField::Attribute === $kept?->field && (self::IGNORED === $value || CatalogField::Attribute->value === $value)) {
+            if (CatalogField::Attribute === $kept?->field && CatalogField::Attribute->value === $value) {
                 $targets[$header] = $kept;
 
                 continue;
