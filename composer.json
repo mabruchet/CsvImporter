@@ -7,7 +7,7 @@
         "symfony/html-sanitizer": "^7.4",
         "symfony/lock": "^7.4",
         "symfony/process": "^7.4",
-        "openspout/openspout": "^4.33"
+        "openspout/openspout": "^4.33 || ^5.16.1"
     },
     "extra": {
         "installer-name": "CsvImporter"

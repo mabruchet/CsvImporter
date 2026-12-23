@@ -14,13 +14,13 @@ declare(strict_types=1);
 
 namespace CsvImporter\Tests\Unit\Reader;
 
+use CsvImporter\Reader\OpenSpoutCompatibility;
 use CsvImporter\Reader\SourceRow;
 use CsvImporter\Reader\UnreadableFileException;
 use CsvImporter\Reader\XlsxFileReader;
 use OpenSpout\Common\Entity\Cell;
 use OpenSpout\Common\Entity\Cell\ErrorCell;
 use OpenSpout\Common\Entity\Row;
-use OpenSpout\Common\Entity\Style\Style;
 use OpenSpout\Writer\XLSX\Writer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -517,7 +517,7 @@ final class XlsxFileReaderTest extends TestCase
         $writer->openToFile($path);
 
         foreach ($lines as $line) {
-            $writer->addRow(new Row(array_map(static fn (mixed $value): Cell => \is_array($value) ? Cell::fromValue($value[0], (new Style())->setFormat($value[1])) : Cell::fromValue($value), $line)));
+            $writer->addRow(new Row(array_map(fn (mixed $value): Cell => \is_array($value) ? Cell::fromValue($value[0], $this->numberFormat($value[1])) : Cell::fromValue($value), $line)));
         }
 
         $writer->close();
@@ -574,7 +574,7 @@ final class XlsxFileReaderTest extends TestCase
 
         foreach ($reader->getSheetIterator() as $sheet) {
             foreach ($sheet->getRowIterator() as $row) {
-                foreach ($row->getCells() as $cell) {
+                foreach (OpenSpoutCompatibility::cellsOf($row) as $cell) {
                     $text .= (string) json_encode($cell->getValue());
                 }
             }

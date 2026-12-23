@@ -22,7 +22,9 @@ use Symfony\Component\DependencyInjection\Attribute\Exclude;
  * cell would then be read as zero, which is indistinguishable from a real zero. A formula whose result is
  * a text that happens to be empty is stored as an empty value of the text type, and is a result.
  *
- * The same pass notes the cells that a number format of zeros pads, such as 00000000.
+ * The same pass notes the cells that a number format of zeros pads, such as 00000000, and refuses a row whose
+ * "spans" attribute no spreadsheet can hold: openspout allocates as many cells as it asks for (GHSA-84qc-g7hh-cwgg),
+ * so the pass runs before the library reads a row.
  */
 #[Exclude]
 final readonly class XlsxFormulaScanner
@@ -35,7 +37,10 @@ final readonly class XlsxFormulaScanner
     /** the cells of a line are told apart by their column index, which stays under this span */
     public const COLUMN_SPAN = 16384;
 
-    public function __construct(private string $path, private ?string $sheet)
+    /**
+     * @param string|int|null $sheet the name of the sheet or its position in the workbook, the first one when null
+     */
+    public function __construct(private string $path, private string|int|null $sheet)
     {
     }
 
@@ -47,19 +52,14 @@ final readonly class XlsxFormulaScanner
     public function inspect(): array
     {
         $entry = $this->entryOfSheet();
-
-        if (null === $entry) {
-            return [];
-        }
-
         $widths = $this->paddedStyles();
 
         $previous = libxml_use_internal_errors(true);
 
         try {
-            $reader = new \XMLReader();
+            $reader = null === $entry ? null : $this->openEntry($entry);
 
-            if (!$reader->open('zip://'.$this->path.'#'.$entry, null, \LIBXML_NONET)) {
+            if (null === $reader) {
                 throw new UnreadableFileException('The workbook cannot be read: check that it is a valid .xlsx file');
             }
 
@@ -90,10 +90,17 @@ final readonly class XlsxFormulaScanner
         $isText = false;
         $value = '';
         $inValue = false;
+        $line = 0;
 
         while (@$reader->read()) {
             if (\XMLReader::ELEMENT === $reader->nodeType) {
                 switch ($reader->localName) {
+                    case 'row':
+                        $number = $reader->getAttribute('r');
+                        $line = null === $number ? $line + 1 : (int) $number;
+                        $this->assertPlausibleSpans($reader->getAttribute('spans'), $line);
+
+                        break;
                     case 'c':
                         $reference = $reader->getAttribute('r') ?? '?';
                         $type = $reader->getAttribute('t');
@@ -159,6 +166,26 @@ final readonly class XlsxFormulaScanner
     }
 
     /**
+     * "first:last", or several of them; neither Excel nor LibreOffice writes anything else.
+     *
+     * @throws UnreadableFileException
+     */
+    private function assertPlausibleSpans(?string $spans, int $line): void
+    {
+        if (null === $spans || '' === $spans) {
+            return;
+        }
+
+        $ranges = preg_split('/\s+/', $spans, -1, \PREG_SPLIT_NO_EMPTY) ?: [''];
+
+        foreach ($ranges as $range) {
+            if (1 !== preg_match('/^(\d{1,5}):(\d{1,5})$/D', $range, $match) || (int) $match[1] > (int) $match[2] || (int) $match[2] > self::COLUMN_SPAN) {
+                throw new UnreadableFileException('The line %line declares a span of columns that a spreadsheet cannot hold', ['%line' => $line]);
+            }
+        }
+    }
+
+    /**
      * @return array<int, int> the width of the digits by style index, empty when no style pads
      */
     private function paddedStyles(): array
@@ -197,36 +224,22 @@ final readonly class XlsxFormulaScanner
     }
 
     /**
-     * The zip entry of the sheet the import reads, chosen the way the reader chooses it; null when the workbook
-     * does not say, which the reader reports by itself.
+     * The zip entry of the sheet the import reads, resolved the way openspout resolves it, so that what is
+     * checked is what is read; null when the workbook does not say.
      */
     private function entryOfSheet(): ?string
     {
-        $zip = new \ZipArchive();
+        $identifier = $this->identifierOfSheet();
+        $target = null === $identifier ? null : $this->targetOf($identifier);
 
-        if (true !== $zip->open($this->path, \ZipArchive::RDONLY)) {
-            return null;
-        }
+        return null === $target ? null : ltrim($target, '/');
+    }
 
-        try {
-            $workbook = $this->smallEntry($zip, self::WORKBOOK);
-            $relationships = $this->smallEntry($zip, self::WORKBOOK_RELATIONSHIPS);
-        } finally {
-            $zip->close();
-        }
+    private function openEntry(string $name): ?\XMLReader
+    {
+        $reader = new \XMLReader();
 
-        if (null === $workbook || null === $relationships) {
-            return null;
-        }
-
-        $identifier = $this->identifierOfSheet($workbook);
-        $target = null === $identifier ? null : $this->targets($relationships)[$identifier] ?? null;
-
-        if (null === $target) {
-            return null;
-        }
-
-        return str_starts_with($target, '/') ? ltrim($target, '/') : 'xl/'.$target;
+        return @$reader->open('zip://'.$this->path.'#'.$name, null, \LIBXML_NONET) ? $reader : null;
     }
 
     private function smallEntry(\ZipArchive $zip, string $name): ?string
@@ -242,39 +255,36 @@ final readonly class XlsxFormulaScanner
         return false === $content ? null : $content;
     }
 
-    private function identifierOfSheet(string $workbook): ?string
+    private function identifierOfSheet(): ?string
     {
         $loose = null;
+        $position = 0;
         $previous = libxml_use_internal_errors(true);
-        $reader = new \XMLReader();
+        $reader = $this->openEntry(self::WORKBOOK);
 
         try {
-            if (!$reader->XML($workbook, null, \LIBXML_NONET)) {
-                return null;
-            }
+            while (null !== $reader && @$reader->read()) {
+                if (\XMLReader::END_ELEMENT === $reader->nodeType && 'sheets' === $reader->localName) {
+                    break;
+                }
 
-            while (@$reader->read()) {
                 if (\XMLReader::ELEMENT !== $reader->nodeType || 'sheet' !== $reader->localName) {
                     continue;
                 }
 
-                $identifier = $reader->getAttributeNs('id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships');
+                $identifier = $reader->getAttribute('r:id');
                 $name = (string) $reader->getAttribute('name');
 
-                if (null === $identifier) {
-                    continue;
-                }
-
-                if (null === $this->sheet || $name === $this->sheet) {
+                if (null === $this->sheet || $position++ === $this->sheet || $name === $this->sheet) {
                     return $identifier;
                 }
 
-                if (0 === strcasecmp(trim($name), trim($this->sheet))) {
+                if (\is_string($this->sheet) && 0 === strcasecmp(trim($name), trim($this->sheet))) {
                     $loose ??= $identifier;
                 }
             }
         } finally {
-            $reader->close();
+            $reader?->close();
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
@@ -283,30 +293,32 @@ final readonly class XlsxFormulaScanner
     }
 
     /**
-     * @return array<string, string>
+     * The first relationship of the sheet whose target is relative to xl/ wins, as in openspout.
      */
-    private function targets(string $relationships): array
+    private function targetOf(string $identifier): ?string
     {
-        $targets = [];
+        $target = null;
         $previous = libxml_use_internal_errors(true);
-        $reader = new \XMLReader();
+        $reader = $this->openEntry(self::WORKBOOK_RELATIONSHIPS);
 
         try {
-            if (!$reader->XML($relationships, null, \LIBXML_NONET)) {
-                return [];
-            }
+            while (null !== $reader && @$reader->read()) {
+                if (\XMLReader::ELEMENT !== $reader->nodeType || 'Relationship' !== $reader->localName || $reader->getAttribute('Id') !== $identifier) {
+                    continue;
+                }
 
-            while (@$reader->read()) {
-                if (\XMLReader::ELEMENT === $reader->nodeType && 'Relationship' === $reader->localName) {
-                    $targets[(string) $reader->getAttribute('Id')] = (string) $reader->getAttribute('Target');
+                $target = (string) $reader->getAttribute('Target');
+
+                if (!str_starts_with($target, '/xl/')) {
+                    return '/xl/'.$target;
                 }
             }
         } finally {
-            $reader->close();
+            $reader?->close();
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
 
-        return $targets;
+        return $target;
     }
 }

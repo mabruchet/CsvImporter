@@ -22,7 +22,7 @@ La 2.1.0 ajoute les classeurs xlsx, les déclinaisons, les textes par langue, le
 - `Import\ImportOptions` gagne trois arguments facultatifs en fin de liste : `jobId`, `profileId` et `guessWhenSeparatorRefuses`.
 - `Mapping\ColumnTarget` gagne un troisième argument facultatif, `locale`. `Mapping\ImportMapping` gagne quatre arguments facultatifs : `sheet`, `rules`, `grouping`, `defaultCombination`. Les appels de la 2.0 restent valables.
 - `Reader\CsvFileReader` implémente la nouvelle interface `Reader\TabularReader`, que partage le lecteur de classeurs. Pour ouvrir un fichier sans se soucier de son type, passer par `Reader\ReaderFactory::open()`.
-- Le module dépend désormais de `openspout/openspout` ; `composer update` le récupère. Un module mis à jour en remplaçant ses fichiers, sans Composer, ne l’a pas : lancer `composer require openspout/openspout:^4.33` à la racine de la boutique. Sans elle, les fichiers CSV s’importent et un classeur est refusé avec ce message.
+- Le module dépend désormais de `openspout/openspout` ; `composer update` le récupère. Un module mis à jour en remplaçant ses fichiers, sans Composer, ne l’a pas : lancer `composer require "openspout/openspout:^4.33 || ^5.16.1"` à la racine de la boutique (voir « PHP et openspout »). Sans elle, les fichiers CSV s’importent et un classeur est refusé avec ce message.
 
 La 2.1.1 passe la correspondance d'un profil (`csv_importer_profile.mapping`) en `MEDIUMTEXT` : un profil de plus de 64 Ko s'enregistre. `php Thelia module:refresh` applique le script de `Config/update/` ; s'il échoue, désactiver puis réactiver le module le rejoue.
 
@@ -67,6 +67,28 @@ Le fichier est lu en flux, feuille par feuille ; le classeur n'est jamais charg�
 - Une formule est lue par la valeur que le classeur a gardée. Une formule dont le classeur ne garde aucune valeur (cas d'un fichier écrit par une bibliothèque sans calcul) refuse le fichier en nommant la cellule : l'ouvrir dans un tableur et l'enregistrer de nouveau. Un zéro réel ne se distingue pas d'un résultat manquant, d'où ce refus. La vérification porte sur la feuille lue.
 - Une cellule en erreur (`#N/A`, `#REF!`) refuse sa ligne, avec le nom de la colonne.
 - Plafonds : 50 Mo au dépôt par les écrans, 200 colonnes, 512 Mo une fois décompressé, 10 000 fichiers dans l'archive, rapport de compression de 200 au plus pour une partie de plus de 1 Mo, 1 Mo par cellule, 100 000 plages fusionnées. Un classeur qui déclare des entités XML est refusé.
+- Une ligne de la feuille lue dont l'attribut `spans` annonce plus de 16 384 colonnes, une valeur négative ou une plage à l'envers refuse le fichier, avant que la bibliothèque ne lise les lignes.
+
+## PHP et openspout
+
+L'avis [GHSA-84qc-g7hh-cwgg](https://github.com/openspout/openspout/security/advisories/GHSA-84qc-g7hh-cwgg) du 23/12/2026 touche openspout jusqu'à la 5.16.0 : un classeur de quelques Ko peut épuiser la mémoire de PHP. Il n'est corrigé qu'à partir de la 5.16.1, qui demande PHP 8.4.
+
+- PHP 8.4 ou plus : Composer installe openspout 5, corrigé. Une boutique restée en openspout 4 passe en 5 avec `composer update openspout/openspout`.
+- PHP 8.3 : seule la 4.33 s'installe. Elle ne sera pas corrigée et Composer la refuse à cause de l'avis. Le module refuse lui-même les classeurs piégés de la façon décrite par l'avis (`spans`), mais cela ne protège pas un autre code de la boutique qui lit des classeurs avec openspout.
+
+Pour accepter l'avis en connaissance de cause, lancer à la racine de la boutique, avant l'installation :
+
+```
+composer config --json --merge policy.advisories.ignore-id '{"PKSA-fzw3-cjhk-3239":"openspout 4 sur PHP 8.3"}'
+```
+
+Avec un Composer plus ancien, qui répond que ce réglage n'existe pas (la 2.9 par exemple) :
+
+```
+composer config --json --merge audit.ignore '["PKSA-fzw3-cjhk-3239"]'
+```
+
+L'acceptation vaut pour toute la boutique ; la retirer une fois passé en PHP 8.4.
 
 ## Textes par langue et SEO
 

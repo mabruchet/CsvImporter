@@ -12,3 +12,6 @@ permissions:
 jobs:
   ci:
     uses: thelia-modules/ReusableWorkflow/.github/workflows/module_ci.yml@main
+    with:
+      # openspout is only installable without a security advisory from 5.16.1, which needs PHP 8.4
+      php-version: '8.4'

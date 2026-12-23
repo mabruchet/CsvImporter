@@ -250,6 +250,7 @@ return [
     'The workbook declares XML entities, which a spreadsheet never does' => 'Le classeur déclare des entités XML, ce qu\'un tableur ne fait jamais',
     'The workbook cannot be read: check that it is a valid .xlsx file' => 'Le classeur ne peut pas être lu : vérifiez que c\'est un fichier .xlsx valide',
     'The line %line holds a cell that is far too long' => 'La ligne %line contient une cellule beaucoup trop longue',
+    'The line %line declares a span of columns that a spreadsheet cannot hold' => 'La ligne %line annonce une plage de colonnes qu\'un tableur ne peut pas contenir',
     'The sheet "%sheet" is not in the workbook, which holds: %sheets' => 'La feuille "%sheet" est absente du classeur, qui contient : %sheets',
     'The sheet holds more than %max merged ranges' => 'La feuille contient plus de %max plages fusionnées',
     'The cell of the column "%column" holds a spreadsheet error' => 'La cellule de la colonne "%column" contient une erreur de tableur',

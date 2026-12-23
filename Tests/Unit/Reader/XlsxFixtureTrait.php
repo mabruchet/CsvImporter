@@ -30,8 +30,7 @@ trait XlsxFixtureTrait
      */
     private function workbook(array $sheets, array $merges = [], bool $sharedStrings = false): string
     {
-        $options = new Options();
-        $options->SHOULD_USE_INLINE_STRINGS = !$sharedStrings;
+        $options = $this->writerOptions(!$sharedStrings);
 
         foreach ($merges as $merge) {
             $options->mergeCells($merge[0], $merge[1], $merge[2], $merge[3], $merge[4] ?? 0);
@@ -49,13 +48,33 @@ trait XlsxFixtureTrait
             $first = false;
 
             foreach ($lines as $line) {
-                $writer->addRow(new Row(array_map(static fn (mixed $value): Cell => Cell::fromValue($value, $value instanceof \DateTimeInterface ? (new Style())->setFormat('yyyy-mm-dd hh:mm:ss') : null), $line)));
+                $writer->addRow(new Row(array_map(fn (mixed $value): Cell => Cell::fromValue($value, $value instanceof \DateTimeInterface ? $this->numberFormat('yyyy-mm-dd hh:mm:ss') : null), $line)));
             }
         }
 
         $writer->close();
 
         return $path;
+    }
+
+    /**
+     * The writer of openspout 4 has public properties, the one of openspout 5 takes constructor arguments.
+     */
+    private function writerOptions(bool $inlineStrings): Options
+    {
+        if ((new \ReflectionClass(Options::class))->isReadOnly()) {
+            return new Options(...['SHOULD_USE_INLINE_STRINGS' => $inlineStrings]);
+        }
+
+        $options = new Options();
+        $options->{'SHOULD_USE_INLINE_STRINGS'} = $inlineStrings;
+
+        return $options;
+    }
+
+    private function numberFormat(string $format): Style
+    {
+        return method_exists(Style::class, 'withFormat') ? (new Style())->withFormat($format) : (new Style())->setFormat($format);
     }
 
     /**
