@@ -30,7 +30,7 @@ trait XlsxFixtureTrait
      */
     private function workbook(array $sheets, array $merges = [], bool $sharedStrings = false): string
     {
-        $options = $this->writerOptions($sharedStrings);
+        $options = $this->writerOptions(!$sharedStrings);
 
         foreach ($merges as $merge) {
             $options->mergeCells($merge[0], $merge[1], $merge[2], $merge[3], $merge[4] ?? 0);
@@ -58,27 +58,23 @@ trait XlsxFixtureTrait
     }
 
     /**
-     * openspout 5 takes the settings of the writer as arguments, openspout 4 as properties.
+     * The writer of openspout 4 has public properties, the one of openspout 5 takes constructor arguments.
      */
-    private function writerOptions(bool $sharedStrings): Options
+    private function writerOptions(bool $inlineStrings): Options
     {
-        $class = new \ReflectionClass(Options::class);
-
-        if ($class->isReadOnly()) {
-            return $class->newInstanceArgs(['SHOULD_USE_INLINE_STRINGS' => !$sharedStrings]);
+        if ((new \ReflectionClass(Options::class))->isReadOnly()) {
+            return new Options(...['SHOULD_USE_INLINE_STRINGS' => $inlineStrings]);
         }
 
-        $options = $class->newInstance();
-        $options->SHOULD_USE_INLINE_STRINGS = !$sharedStrings;
+        $options = new Options();
+        $options->{'SHOULD_USE_INLINE_STRINGS'} = $inlineStrings;
 
         return $options;
     }
 
     private function numberFormat(string $format): Style
     {
-        $style = new Style();
-
-        return method_exists($style, 'withFormat') ? $style->withFormat($format) : $style->setFormat($format);
+        return method_exists(Style::class, 'withFormat') ? (new Style())->withFormat($format) : (new Style())->setFormat($format);
     }
 
     /**

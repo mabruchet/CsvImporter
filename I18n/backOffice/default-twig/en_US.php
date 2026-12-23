@@ -54,7 +54,7 @@ return [
     'Combination: %name%' => 'Combination: %name%',
     'The code "%ean" of the column "%column" is not a valid EAN or GTIN: the line is imported without it' => 'The code "%ean" of the column "%column" is not a valid EAN or GTIN: the line is imported without it',
     'The value "%value" of the column "%column" is read as %number' => 'The value "%value" of the column "%column" is read as %number',
-    'The workbook announces an impossible number of columns for a line (%max at most): open it in a spreadsheet program and save it again as .xlsx' => 'The workbook announces an impossible number of columns for a line (%max at most): open it in a spreadsheet program and save it again as .xlsx',
     'The workbook announces a line number that a spreadsheet cannot hold (%max at most): open it in a spreadsheet program and save it again as .xlsx' => 'The workbook announces a line number that a spreadsheet cannot hold (%max at most): open it in a spreadsheet program and save it again as .xlsx',
     'Excel workbooks need the openspout library, which is not installed: run "composer require openspout/openspout", then try again' => 'Excel workbooks need the openspout library, which is not installed: run "composer require openspout/openspout", then try again',
+    'The line %line declares a span of columns that a spreadsheet cannot hold' => 'The line %line declares a span of columns that a spreadsheet cannot hold',
 ];

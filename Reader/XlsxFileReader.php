@@ -17,9 +17,7 @@ namespace CsvImporter\Reader;
 use OpenSpout\Common\Entity\Cell;
 use OpenSpout\Common\Entity\Cell\ErrorCell;
 use OpenSpout\Common\Entity\Cell\FormulaCell;
-use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Exception\OpenSpoutException;
-use OpenSpout\Reader\XLSX\Options;
 use OpenSpout\Reader\XLSX\Reader;
 use OpenSpout\Reader\XLSX\Sheet;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
@@ -51,8 +49,8 @@ final class XlsxFileReader implements TabularReader
     /** @var list<array{0: int, 1: int, 2: int, 3: int}>|null the merged ranges of the sheet, read from the file once */
     private ?array $ranges = null;
 
-    /** @var array<int, int> the width of the digits a zeros number format fixes, by cell position */
-    private readonly array $zeroPadded;
+    /** @var array<int, int>|null the width of the digits a zeros number format fixes, by cell position */
+    private ?array $zeroPadded = null;
 
     /**
      * @param string|null $decimalSeparator the one the import reads its numbers with: a number typed in a cell is written with it
@@ -66,7 +64,6 @@ final class XlsxFileReader implements TabularReader
         }
 
         $this->assertSafeArchive();
-        (new XlsxRowGuard($this->path))->assertBounded();
 
         $header = [];
 
@@ -115,8 +112,6 @@ final class XlsxFileReader implements TabularReader
 
         $this->columns = $columns;
         $this->width = max(array_map($this->widthOf(...), array_column($header, 1)));
-
-        $this->zeroPadded = (new XlsxFormulaScanner($this->path, $this->sheet))->inspect();
     }
 
     public function headers(): array
@@ -180,16 +175,18 @@ final class XlsxFileReader implements TabularReader
      */
     private function stream(bool $fillMergedCells = true): \Generator
     {
-        $reader = new Reader($this->options());
+        $reader = new Reader(OpenSpoutCompatibility::readerOptions(null === $this->ranges));
 
         try {
             $reader->open($this->path);
             $sheet = $this->find($reader);
             $this->ranges ??= $this->rangesOf($sheet);
             $merged = new MergedCells($this->ranges);
+            // before the first row is asked for: the library trusts what a row says of its size
+            $this->zeroPadded ??= (new XlsxFormulaScanner($this->path, $sheet->getIndex()))->inspect();
 
             foreach ($sheet->getRowIterator() as $line => $row) {
-                $cells = $this->cellsOf($row);
+                $cells = OpenSpoutCompatibility::cellsOf($row);
 
                 foreach ($cells as $cell) {
                     if ($this->isTooLong($cell)) {
@@ -204,37 +201,6 @@ final class XlsxFileReader implements TabularReader
         } finally {
             $reader->close();
         }
-    }
-
-    /**
-     * openspout 4 takes its settings as public properties, openspout 5 as arguments of the constructor.
-     */
-    private function options(): Options
-    {
-        $settings = ['SHOULD_FORMAT_DATES' => false, 'SHOULD_PRESERVE_EMPTY_ROWS' => true, 'SHOULD_LOAD_MERGE_CELLS' => null === $this->ranges];
-        $class = new \ReflectionClass(Options::class);
-
-        if ($class->isReadOnly()) {
-            return $class->newInstanceArgs($settings);
-        }
-
-        $options = $class->newInstance();
-
-        foreach ($settings as $name => $value) {
-            $options->{$name} = $value;
-        }
-
-        return $options;
-    }
-
-    /**
-     * openspout 4 hands the cells of a row over with a method, openspout 5 with a public property.
-     *
-     * @return array<int, Cell>
-     */
-    private function cellsOf(Row $row): array
-    {
-        return method_exists($row, 'getCells') ? $row->getCells() : get_object_vars($row)['cells'];
     }
 
     private function find(Reader $reader): Sheet

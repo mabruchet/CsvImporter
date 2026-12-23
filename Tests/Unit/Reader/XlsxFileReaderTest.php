@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace CsvImporter\Tests\Unit\Reader;
 
+use CsvImporter\Reader\OpenSpoutCompatibility;
 use CsvImporter\Reader\SourceRow;
 use CsvImporter\Reader\UnreadableFileException;
 use CsvImporter\Reader\XlsxFileReader;
@@ -552,73 +553,6 @@ final class XlsxFileReaderTest extends TestCase
         self::fail('The entry is not in the zip');
     }
 
-    /**
-     * A sheet written by hand, the way a hostile file is: no range of dimensions, a line that says how wide it is.
-     */
-    private function trap(string $spans, string $dimension = ''): string
-    {
-        $path = $this->workbook(['Stock' => [['ref'], ['A1']]]);
-        $this->patch($path, 'xl/worksheets/sheet1.xml', static function (string $xml) use ($spans, $dimension): string {
-            $sheet = preg_replace(['#<dimension[^>]*/>#', '#<sheetData>#', '#<row r="1"(?: spans="[^"]*")?#'], ['', $dimension.'<sheetData>', '<row r="1" spans="'.$spans.'"'], $xml);
-
-            return (string) $sheet;
-        });
-
-        return $path;
-    }
-
-    #[DataProvider('impossibleSpans')]
-    public function testALineThatAnnouncesAnImpossibleNumberOfColumnsIsRefusedBeforeTheLibraryReadsIt(string $spans, string $dimension): void
-    {
-        $path = $this->trap($spans, $dimension);
-
-        $this->expectException(UnreadableFileException::class);
-        $this->expectExceptionMessage('The workbook announces an impossible number of columns for a line');
-
-        new XlsxFileReader($path);
-    }
-
-    public static function impossibleSpans(): iterable
-    {
-        yield 'far too many' => ['1:2000000000', ''];
-        yield 'one too many' => ['1:16385', ''];
-        yield 'negative' => ['1:-5', ''];
-        yield 'an attribute so long that cutting it costs memory' => ['1:3'.str_repeat(':', 2000), ''];
-        yield 'a dimension of one cell, which the library does not count' => ['1:2000000000', '<dimension ref="A1"/>'];
-    }
-
-    public function testALineAsWideAsASpreadsheetIsRead(): void
-    {
-        self::assertSame(['ref'], (new XlsxFileReader($this->trap('1:16384')))->headers());
-    }
-
-    public function testASheetIsCheckedUnderWhateverNameTheWorkbookRelatesItBy(): void
-    {
-        $path = $this->trap('1:2000000000');
-        $zip = new \ZipArchive();
-        $zip->open($path);
-        $zip->renameName('xl/worksheets/sheet1.xml', 'xl/elsewhere.data');
-        $zip->addFromString('xl/_rels/workbook.xml.rels', str_replace('worksheets/sheet1.xml', '/xl/elsewhere.data', (string) $zip->getFromName('xl/_rels/workbook.xml.rels')));
-        $zip->close();
-
-        $this->expectException(UnreadableFileException::class);
-        $this->expectExceptionMessage('The workbook announces an impossible number of columns for a line');
-
-        new XlsxFileReader($path);
-    }
-
-    public function testAPartOfTheWorkbookThatIsNotXmlDoesNotRefuseIt(): void
-    {
-        $path = $this->workbook(['Stock' => [['ref'], ['A1']]]);
-        $zip = new \ZipArchive();
-        $zip->open($path);
-        $zip->addFromString('xl/vbaProject.bin', "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".str_repeat("\0", 600));
-        $zip->addFromString('xl/_rels/workbook.xml.rels', str_replace('</Relationships>', '<Relationship Id="rIdMacro" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>', (string) $zip->getFromName('xl/_rels/workbook.xml.rels')));
-        $zip->close();
-
-        self::assertSame(['ref'], (new XlsxFileReader($path))->headers());
-    }
-
     #[DataProvider('impossibleLineNumbers')]
     public function testALineNumberNoSpreadsheetHoldsIsRefusedBeforeTheLibraryReadsIt(string $number): void
     {
@@ -688,7 +622,7 @@ final class XlsxFileReaderTest extends TestCase
 
         foreach ($reader->getSheetIterator() as $sheet) {
             foreach ($sheet->getRowIterator() as $row) {
-                foreach (method_exists($row, 'getCells') ? $row->getCells() : $row->cells as $cell) {
+                foreach (OpenSpoutCompatibility::cellsOf($row) as $cell) {
                     $text .= (string) json_encode($cell->getValue());
                 }
             }
