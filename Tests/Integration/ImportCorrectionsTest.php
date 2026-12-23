@@ -23,6 +23,7 @@ use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterProfile;
 use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
+use CsvImporter\Report\ReportMessage;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Thelia\Model\FeatureProductQuery;
@@ -48,9 +49,113 @@ final class ImportCorrectionsTest extends IntegrationTestCase
         foreach (['-', '--', ' - - '] as $dash) {
             $job = $this->importCsv($this->csv([self::HEADER, ['COR-1', 'Produit', '5,00', 'Corrections CSV', $dash, '', '']]));
 
-            self::assertSame(1, $job->getFailedRows(), $dash);
+            self::assertSame(1, $job->getUnchangedRows(), $dash);
+            self::assertCount(1, $this->reportLines($job, 'warning'), $dash);
             self::assertSame('4006381333931', $this->eanOf('COR-1'), $dash);
         }
+    }
+
+    public function testAProductIsCreatedWithoutItsInvalidCodeAndTheReportQuotesIt(): void
+    {
+        foreach ([true, false] as $dryRun) {
+            $job = $this->importCsv($this->csv([self::HEADER, ['EAN-1', 'Produit', '5,00', 'Corrections CSV', '12345', '', '']]), dryRun: $dryRun);
+
+            self::assertSame(1, $job->getCreatedRows());
+            $warnings = $this->reportLines($job, 'warning');
+            self::assertCount(1, $warnings);
+            $report = ReportMessage::fromJson((string) $warnings[0]->getMessage());
+            self::assertSame(['%ean' => '12345', '%column' => 'EAN'], $report->parameters);
+            self::assertSame($dryRun, null === $this->product('EAN-1'));
+        }
+
+        self::assertEmpty($this->eanOf('EAN-1'));
+    }
+
+    public function testAnInvalidCodeNeverReplacesTheStoredOneAndTheRestOfTheLineIsWritten(): void
+    {
+        $this->importCsv($this->csv([self::HEADER, ['EAN-2', 'Produit', '5,00', 'Corrections CSV', '4006381333931', '', '']]));
+
+        $job = $this->importCsv($this->csv([self::HEADER, ['EAN-2', 'Produit', '7,00', 'Corrections CSV', '4006381333932', '', '']]));
+
+        self::assertSame(1, $job->getUpdatedRows());
+        self::assertSame(7.0, (float) $this->priceOf('EAN-2'));
+        self::assertSame('4006381333931', $this->eanOf('EAN-2'));
+        self::assertCount(1, $this->reportLines($job, 'warning'));
+    }
+
+    public function testAnInvalidCodeLongerThanAColumnHoldsIsLeftOutAndQuotedShort(): void
+    {
+        $job = $this->importCsv($this->csv([self::HEADER, ['EAN-3', 'Produit', '5,00', 'Corrections CSV', str_repeat('9', 300), '', '']]));
+
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertSame(str_repeat('9', 80), ReportMessage::fromJson((string) $this->reportLines($job, 'warning')[0]->getMessage())->parameters['%ean']);
+    }
+
+    public function testAnInvalidCodeAloneDoesNotCountAsAChangeOfAProductWithCombinations(): void
+    {
+        $this->importCsv($this->csv([self::HEADER, ['EAN-4', 'Produit', '5,00', 'Corrections CSV', '', '', '']]));
+        $this->createFixtureFactory()->productSaleElement($this->product('EAN-4'), ['ref' => 'EAN-4-B']);
+
+        $job = $this->importCsv($this->csv([['Référence', 'Titre', 'EAN'], ['EAN-4', 'Produit renommé', '12345']]), ImportMode::UpdateOnly);
+
+        self::assertSame(1, $job->getUpdatedRows());
+        self::assertSame('Produit renommé', $this->product('EAN-4')->getTitle());
+    }
+
+    public function testACombinationIsCreatedWithoutItsInvalidCode(): void
+    {
+        $job = $this->importCsv($this->csv([['Référence', 'Parent', 'Titre', 'Prix HT', 'Catégorie', 'EAN', 'D:Taille'], ['EAN-5-S', 'EAN-5', 'Produit', '5,00', 'Corrections CSV', '12345', 'S']]), mapping: new ImportMapping([
+            'Référence' => new ColumnTarget(CatalogField::Reference),
+            'Parent' => new ColumnTarget(CatalogField::ProductReference),
+            'Titre' => new ColumnTarget(CatalogField::Title),
+            'Prix HT' => new ColumnTarget(CatalogField::Price),
+            'Catégorie' => new ColumnTarget(CatalogField::Category),
+            'EAN' => new ColumnTarget(CatalogField::Ean),
+            'D:Taille' => new ColumnTarget(CatalogField::Attribute, 'Taille'),
+        ]));
+
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertCount(1, $this->reportLines($job, 'warning'));
+        self::assertEmpty(ProductSaleElementsQuery::create()->findOneByRef('EAN-5-S')->getEanCode());
+    }
+
+    public function testAStockGivenAsAMinimumIsReadAsThatNumberAndTheReportSaysSo(): void
+    {
+        $header = ['Référence', 'Titre', 'Prix HT', 'Catégorie', 'Stock'];
+
+        foreach (['15+', '15 +', '+15', '>15', '> 15', '>=15', '>= 15', '≥15'] as $position => $written) {
+            $reference = 'STK-'.$position;
+            $job = $this->importCsv($this->csv([$header, [$reference, 'Produit', '5,00', 'Corrections CSV', $written]]));
+
+            self::assertSame(1, $job->getCreatedRows(), $written);
+            self::assertSame(15.0, (float) ProductSaleElementsQuery::create()->filterByProductId($this->product($reference)->getId())->findOne()->getQuantity(), $written);
+            $notes = $this->reportLines($job, 'info');
+            self::assertCount(1, $notes, $written);
+            self::assertSame(['%value' => $written, '%column' => 'Stock', '%number' => '15'], ReportMessage::fromJson((string) $notes[0]->getMessage())->parameters, $written);
+        }
+    }
+
+    public function testAMinimumIsReadForTheStockOnly(): void
+    {
+        $header = ['Référence', 'Titre', 'Prix HT', 'Catégorie', 'Stock', 'Prix promo', 'Poids'];
+        $rows = [$header];
+
+        foreach ([['10+', '', '', ''], ['10', '', '8+', ''], ['10', '', '', '>2'], ['10', '15+3', '', ''], ['10', '+', '', ''], ['10', '<5', '', ''], ['10', 'abc', '', '']] as $position => [$price, $stock, $promo, $weight]) {
+            $rows[] = ['STK-KO-'.$position, 'Produit', $price, 'Corrections CSV', $stock, $promo, $weight];
+        }
+
+        $job = $this->importCsv($this->csv($rows), mapping: new ImportMapping([
+            'Référence' => new ColumnTarget(CatalogField::Reference),
+            'Titre' => new ColumnTarget(CatalogField::Title),
+            'Prix HT' => new ColumnTarget(CatalogField::Price),
+            'Catégorie' => new ColumnTarget(CatalogField::Category),
+            'Stock' => new ColumnTarget(CatalogField::Stock),
+            'Prix promo' => new ColumnTarget(CatalogField::PromoPrice),
+            'Poids' => new ColumnTarget(CatalogField::Weight),
+        ]));
+
+        self::assertSame(7, $job->getFailedRows());
+        self::assertSame([], $this->reportLines($job, 'info'));
     }
 
     public function testAnEanTypedWithDashesIsStoredNormalizedAndStaysUnchanged(): void

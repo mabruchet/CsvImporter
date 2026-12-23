@@ -17,6 +17,7 @@ namespace CsvImporter\Parsing;
 final readonly class NumberParser
 {
     private const LARGEST_STORABLE_NUMBER = 1e10;
+    private const AT_LEAST = '/^(?|(?:\+|>=?|≥)([\d.,]+)|([\d.,]+)\+)$/u';
 
     public function parse(string $raw, ?string $decimalSeparator = null): string
     {
@@ -39,6 +40,18 @@ final readonly class NumberParser
         }
 
         return ('-' === $parts[1] ? '-' : '').$normalised;
+    }
+
+    /**
+     * The number of a value that says "at least that many", such as 15+, +15, >15, >=15 or ≥15, still to be parsed;
+     * null when the value is not written that way.
+     */
+    public function minimumOf(string $raw): ?string
+    {
+        $compact = preg_replace('/[\s\x{00A0}\x{202F}\x{2009}]/u', '', $raw);
+
+        // "More than none" says the product is there, not that its stock is zero
+        return null !== $compact && 1 === preg_match(self::AT_LEAST, $compact, $parts) && 1 === preg_match('/[1-9]/', $parts[1]) ? $parts[1] : null;
     }
 
     private function normaliseWithSeparator(string $digits, string $decimalSeparator, string $raw): string

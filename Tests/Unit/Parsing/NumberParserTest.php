@@ -84,6 +84,39 @@ final class NumberParserTest extends TestCase
         yield 'too large negative' => ['-10000000000'];
     }
 
+    #[DataProvider('minimums')]
+    public function testItReadsTheNumberOfAValueThatSaysAtLeast(string $raw, ?string $expected): void
+    {
+        self::assertSame($expected, (new NumberParser())->minimumOf($raw));
+    }
+
+    public static function minimums(): iterable
+    {
+        yield 'plus after' => ['15+', '15'];
+        yield 'plus after a space' => ['15 +', '15'];
+        yield 'plus before' => ['+15', '15'];
+        yield 'greater than' => ['>15', '15'];
+        yield 'greater than and a space' => ['> 15', '15'];
+        yield 'at least' => ['≥15', '15'];
+        yield 'greater or equal' => ['>=15', '15'];
+        yield 'greater or equal and a space' => ['>= 15', '15'];
+        yield 'less or equal' => ['<=5', null];
+        yield 'equal alone' => ['=15', null];
+        yield 'at least and a no-break space' => ["≥\u{00A0}15", '15'];
+        yield 'a signed zero, read as any number' => ['+0', null];
+        yield 'more than none' => ['>0', null];
+        yield 'none or more' => ['0+', null];
+        yield 'ten' => ['10+', '10'];
+        yield 'a sum' => ['15+3', null];
+        yield 'letters' => ['abc', null];
+        yield 'a mark alone' => ['+', null];
+        yield 'less than' => ['<5', null];
+        yield 'two marks' => ['15++', null];
+        yield 'a mark on both sides' => ['>15+', null];
+        yield 'a signed number after the mark' => ['>-5', null];
+        yield 'a plain number' => ['15', null];
+    }
+
     #[DataProvider('strayMarks')]
     public function testAnExplicitSeparatorRefusesTheOtherMarkWhenItIsNotAThousandsGroup(string $raw, string $decimalSeparator): void
     {

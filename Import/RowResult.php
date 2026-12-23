@@ -28,12 +28,13 @@ final readonly class RowResult
         public array $warnings = [],
         public array $creations = [],
         public array $kept = [],
+        public array $notes = [],
     ) {
     }
 
     public function withCreations(array $creations): self
     {
-        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $creations, $this->kept);
+        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $creations, $this->kept, $this->notes);
     }
 
     /**
@@ -41,6 +42,15 @@ final readonly class RowResult
      */
     public function withKept(array $kept): self
     {
-        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $this->creations, $kept);
+        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, $this->warnings, $this->creations, $kept, $this->notes);
+    }
+
+    /**
+     * @param list<ReportMessage> $warnings added to those of the row
+     * @param list<ReportMessage> $notes    what the import read in a way worth telling, nothing to act on
+     */
+    public function withRemarks(array $warnings, array $notes): self
+    {
+        return new self($this->lineNumber, $this->outcome, $this->reference, $this->message, [...$this->warnings, ...$warnings], $this->creations, $this->kept, [...$this->notes, ...$notes]);
     }
 }

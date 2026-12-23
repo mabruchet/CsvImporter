@@ -348,16 +348,16 @@ final class CatalogImportTest extends IntegrationTestCase
         self::assertStringContainsString('price', $messages[2]);
     }
 
-    public function testAnInvalidEanRefusesTheLineWithItsReason(): void
+    public function testAnInvalidEanIsLeftOutAndTheLineIsImportedWithAWarning(): void
     {
         $row = $this->fullRow(1);
         $row[10] = '12345';
 
         $job = $this->importCsv($this->csv([self::HEADER, $row]));
 
-        self::assertSame(1, $job->getFailedRows());
-        self::assertNull($this->product('CSVIT-1'));
-        self::assertStringContainsString('12345', $this->reportLines($job, 'failed')[0]->getMessage());
+        self::assertSame(1, $job->getCreatedRows());
+        self::assertNotNull($this->product('CSVIT-1'));
+        self::assertStringContainsString('12345', $this->reportLines($job, 'warning')[0]->getMessage());
     }
 
     public function testAProductWithCombinationsIsNotUpdatedByThisImport(): void

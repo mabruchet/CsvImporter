@@ -55,7 +55,8 @@ final readonly class RowProcessor
     private const PRECISION = 6;
     private const MAX_NAME_LENGTH = 255;
     private const MAX_REASON_LENGTH = 300;
-    private const BOUNDED_FIELDS = [CatalogField::Reference, CatalogField::ProductReference, CatalogField::Title, CatalogField::MetaTitle, CatalogField::Brand, CatalogField::Template, CatalogField::Ean];
+    private const BOUNDED_FIELDS = [CatalogField::Reference, CatalogField::ProductReference, CatalogField::Title, CatalogField::MetaTitle, CatalogField::Brand, CatalogField::Template];
+    private const MAX_QUOTED_CODE_LENGTH = 80;
 
     public function __construct(
         private ProductFacade $products,
@@ -80,8 +81,8 @@ final readonly class RowProcessor
                 throw new Refusal(new ReportMessage('The reference is missing'));
             }
 
-            $numbers = $this->readNumbers($row, $mapping, $options);
-            $this->assertEan($row, $mapping);
+            $notes = [];
+            $numbers = $this->readNumbers($row, $mapping, $options, $notes);
             $this->assertLengths($row, $mapping);
             $located = SaleElementLocator::locate($mapping, $row->cells, $reference);
 
@@ -118,7 +119,7 @@ final readonly class RowProcessor
             }
 
             $connection?->commit();
-            $result = $result->withCreations($lookup->commit())->withKept($journal->kept());
+            $result = $result->withCreations($lookup->commit())->withKept($journal->kept())->withRemarks($this->ignoredCode($row, $mapping), $notes);
         } catch (Refusal $refusal) {
             $this->abandon($connection, $lookup);
 
@@ -504,7 +505,7 @@ final readonly class RowProcessor
 
     private function updateSaleElement(Product $product, ?ProductSaleElements $saleElement, ?string $reference, ImportOptions $options, SourceRow $row, ImportMapping $mapping, array $numbers, array $combination, bool $write, WriteJournal $journal): bool
     {
-        $ean = $this->text($row, $mapping, CatalogField::Ean);
+        $ean = $this->ean($row, $mapping);
         $becomesDefault = null !== $saleElement && $this->outranksTheDefault($product, $saleElement, $mapping, $options, $combination);
         $renamed = null !== $reference && null !== $saleElement && $saleElement->getRef() !== $reference;
 
@@ -716,7 +717,7 @@ final readonly class RowProcessor
             return;
         }
 
-        $touchesTheSaleElement = null !== $numbers['price'] || null !== $numbers['promoPrice'] || null !== $numbers['weight'] || null !== $numbers['stock'] || null !== $this->text($row, $mapping, CatalogField::Ean);
+        $touchesTheSaleElement = null !== $numbers['price'] || null !== $numbers['promoPrice'] || null !== $numbers['weight'] || null !== $numbers['stock'] || null !== $this->ean($row, $mapping);
 
         if ($touchesTheSaleElement && ProductSaleElementsQuery::create()->filterByProductId($located->product->getId())->count() > 1) {
             throw new Refusal(new ReportMessage('The product has combinations: give the reference of each one in the file'));
@@ -874,16 +875,40 @@ final readonly class RowProcessor
         }
     }
 
-    private function assertEan(SourceRow $row, ImportMapping $mapping): void
+    /**
+     * The barcode of the row. A code that is not an EAN or a GTIN reads as an empty cell: it is never
+     * written, and the stored one stays.
+     */
+    private function ean(SourceRow $row, ImportMapping $mapping): ?string
     {
         $ean = $this->text($row, $mapping, CatalogField::Ean);
 
-        if (null !== $ean && ('' === Gtin::normalize($ean) || null !== Gtin::violationOfTypedCode($ean))) {
-            throw new Refusal(new ReportMessage('The code "%ean" of the column "%column" is not a valid EAN or GTIN', ['%ean' => $ean, '%column' => (string) $mapping->headerFor(CatalogField::Ean)]));
-        }
+        return null === $ean || $this->isGtin($ean) ? $ean : null;
     }
 
-    private function readNumbers(SourceRow $row, ImportMapping $mapping, ImportOptions $options): array
+    /**
+     * @return list<ReportMessage>
+     */
+    private function ignoredCode(SourceRow $row, ImportMapping $mapping): array
+    {
+        $ean = $this->text($row, $mapping, CatalogField::Ean);
+
+        if (null === $ean || $this->isGtin($ean)) {
+            return [];
+        }
+
+        return [new ReportMessage('The code "%ean" of the column "%column" is not a valid EAN or GTIN: the line is imported without it', ['%ean' => mb_substr($ean, 0, self::MAX_QUOTED_CODE_LENGTH), '%column' => (string) $mapping->headerFor(CatalogField::Ean)])];
+    }
+
+    private function isGtin(string $code): bool
+    {
+        return '' !== Gtin::normalize($code) && null === Gtin::violationOfTypedCode($code);
+    }
+
+    /**
+     * @param list<ReportMessage> $notes filled with what was read in a way the file does not spell out
+     */
+    private function readNumbers(SourceRow $row, ImportMapping $mapping, ImportOptions $options, array &$notes): array
     {
         $numbers = [];
 
@@ -896,10 +921,17 @@ final readonly class RowProcessor
                 continue;
             }
 
+            // Suppliers write a stock they do not count beyond a point as "15+": only a stock reads that way.
+            $minimum = CatalogField::Stock === $field ? $this->numbers->minimumOf($raw) : null;
+
             try {
-                $numbers[$name] = (float) $this->parsed($raw, $options);
+                $numbers[$name] = (float) $this->parsed($minimum ?? $raw, $options);
             } catch (InvalidNumberException $invalid) {
-                throw new Refusal(new ReportMessage($invalid->getMessage(), $invalid->parameters + ['%column' => (string) $mapping->headerFor($field)]));
+                throw new Refusal(new ReportMessage($invalid->getMessage(), ['%value' => $raw, '%column' => (string) $mapping->headerFor($field)] + $invalid->parameters));
+            }
+
+            if (null !== $minimum) {
+                $notes[] = new ReportMessage('The value "%value" of the column "%column" is read as %number', ['%value' => $raw, '%column' => (string) $mapping->headerFor($field), '%number' => (string) StoredValues::number($numbers[$name])]);
             }
 
             if ($numbers[$name] < 0 && \in_array($field, [CatalogField::Price, CatalogField::PromoPrice, CatalogField::Weight], true)) {

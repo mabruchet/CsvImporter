@@ -319,6 +319,10 @@ final readonly class CatalogImportRunner
             $this->jobs->addLine($job, $result->lineNumber, 'warning', $result->reference, $warning);
         }
 
+        foreach ($result->notes as $note) {
+            $this->jobs->addLine($job, $result->lineNumber, 'info', $result->reference, $note);
+        }
+
         foreach ($result->creations as $creation) {
             $this->jobs->addLine($job, $result->lineNumber, 'creation', $result->reference, new ReportMessage('The %kind "%name" is created', ['%kind' => $creation->kind, '%name' => $creation->name]));
         }
