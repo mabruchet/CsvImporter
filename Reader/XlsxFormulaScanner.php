@@ -193,7 +193,7 @@ final readonly class XlsxFormulaScanner
         --$column;
         $line = (int) $match[2];
 
-        return $column < self::COLUMN_SPAN && $line > 0 ? $line * self::COLUMN_SPAN + $column : null;
+        return $column < self::COLUMN_SPAN && $line > 0 && $line <= XlsxRowGuard::MAX_LINES ? $line * self::COLUMN_SPAN + $column : null;
     }
 
     /**

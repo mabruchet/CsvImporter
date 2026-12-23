@@ -17,6 +17,7 @@ namespace CsvImporter\Reader;
 use OpenSpout\Common\Entity\Cell;
 use OpenSpout\Common\Entity\Cell\ErrorCell;
 use OpenSpout\Common\Entity\Cell\FormulaCell;
+use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Exception\OpenSpoutException;
 use OpenSpout\Reader\XLSX\Options;
 use OpenSpout\Reader\XLSX\Reader;
@@ -65,6 +66,7 @@ final class XlsxFileReader implements TabularReader
         }
 
         $this->assertSafeArchive();
+        (new XlsxRowGuard($this->path))->assertBounded();
 
         $header = [];
 
@@ -187,7 +189,7 @@ final class XlsxFileReader implements TabularReader
             $merged = new MergedCells($this->ranges);
 
             foreach ($sheet->getRowIterator() as $line => $row) {
-                $cells = $row->getCells();
+                $cells = $this->cellsOf($row);
 
                 foreach ($cells as $cell) {
                     if ($this->isTooLong($cell)) {
@@ -204,14 +206,35 @@ final class XlsxFileReader implements TabularReader
         }
     }
 
+    /**
+     * openspout 4 takes its settings as public properties, openspout 5 as arguments of the constructor.
+     */
     private function options(): Options
     {
-        $options = new Options();
-        $options->SHOULD_FORMAT_DATES = false;
-        $options->SHOULD_PRESERVE_EMPTY_ROWS = true;
-        $options->SHOULD_LOAD_MERGE_CELLS = null === $this->ranges;
+        $settings = ['SHOULD_FORMAT_DATES' => false, 'SHOULD_PRESERVE_EMPTY_ROWS' => true, 'SHOULD_LOAD_MERGE_CELLS' => null === $this->ranges];
+        $class = new \ReflectionClass(Options::class);
+
+        if ($class->isReadOnly()) {
+            return $class->newInstanceArgs($settings);
+        }
+
+        $options = $class->newInstance();
+
+        foreach ($settings as $name => $value) {
+            $options->{$name} = $value;
+        }
 
         return $options;
+    }
+
+    /**
+     * openspout 4 hands the cells of a row over with a method, openspout 5 with a public property.
+     *
+     * @return array<int, Cell>
+     */
+    private function cellsOf(Row $row): array
+    {
+        return method_exists($row, 'getCells') ? $row->getCells() : get_object_vars($row)['cells'];
     }
 
     private function find(Reader $reader): Sheet
